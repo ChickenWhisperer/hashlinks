@@ -1,0 +1,1449 @@
+#!/usr/bin/env python3
+"""hashlinks: a shared hash table of where files can be downloaded.
+
+Every copy of hashlinks joins one network. Each record says "the file with
+this hash can be downloaded at these links". Nobody runs a server and nobody
+hosts a list: records live on the few nodes whose ids are closest to the
+file's hash (Kademlia), and they fade unless someone announces them again.
+
+The network only ever suggests links. Before hashlinks calls a file safe to
+delete, your own computer downloads the copies and confirms they match.
+
+Only small messages (hashes and links) cross the network. With --tor those
+messages go through Tor; downloading a link to check it always goes direct.
+
+Standard library only. Python 3.9+.
+"""
+
+import argparse
+import asyncio
+import base64
+import hashlib
+import ipaddress
+import json
+import os
+import plistlib
+import random
+import re
+import secrets
+import sqlite3
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+VERSION = "0.1.0"
+
+K = 20  # nodes that hold each record, and bucket size
+ALPHA = 3  # parallel queries during a lookup
+ID_BITS = 256
+TTL = 24 * 3600  # a link fades this long after its last announce
+REPUBLISH_EVERY = 12 * 3600  # how often a node re-announces its own links
+REPLICATE_EVERY = 3600  # how often a node copies what it holds to the closest nodes
+VOLUNTEER_EVERY = 600  # how often a node with a check budget checks one link
+RECHECK_AFTER = 7 * 24 * 3600
+MAX_LINKS_PER_HASH = 64
+MAX_URL_LEN = 2048
+MAX_MSG = 64 * 1024  # every message is small; nothing large crosses the network
+MAX_KEYS = 500_000
+STORES_PER_MINUTE = 200  # per sending address
+DEFAULT_PORT = 4747
+HASH_KINDS = {"sha256": 64, "sha1": 40}
+LINK_SCHEMES = {"http", "https", "magnet", "ipfs", "ed2k"}
+SECRET_PARAMS = {
+    "token",
+    "access_token",
+    "auth",
+    "key",
+    "sig",
+    "signature",
+    "expires",
+    "x-amz-signature",
+    "x-amz-credential",
+    "x-goog-signature",
+    "se",
+    "sp",
+    "sv",
+    "session",
+    "sid",
+    "code",
+}
+ARCHIVE_SITES = {"archive.org", "wikimedia.org", "softwareheritage.org"}
+# Suffixes under which each name belongs to someone different, so "site" means one more label.
+# A short list of common ones; not the full Public Suffix List.
+SHARED_SUFFIXES = {
+    "co.uk",
+    "org.uk",
+    "ac.uk",
+    "gov.uk",
+    "com.au",
+    "net.au",
+    "org.au",
+    "edu.au",
+    "co.nz",
+    "co.jp",
+    "ne.jp",
+    "or.jp",
+    "com.br",
+    "co.in",
+    "com.cn",
+    "com.mx",
+    "co.za",
+    "com.tr",
+    "com.tw",
+    "co.kr",
+    "github.io",
+    "gitlab.io",
+    "pages.dev",
+    "netlify.app",
+    "vercel.app",
+    "blogspot.com",
+    "s3.amazonaws.com",
+    "neocities.org",
+}
+USER_AGENT = f"hashlinks/{VERSION}"
+
+
+# ---------------------------------------------------------------- hashes and keys
+
+
+def file_hashes(path, bufsize=1 << 20):
+    """SHA-256 and SHA-1 of a file in one pass, plus its size."""
+    a, b, n = hashlib.sha256(), hashlib.sha1(), 0
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(bufsize)
+            if not chunk:
+                break
+            a.update(chunk)
+            b.update(chunk)
+            n += len(chunk)
+    return {"sha256": a.hexdigest(), "sha1": b.hexdigest()}, n
+
+
+def is_hex(s, n):
+    return isinstance(s, str) and len(s) == n and all(c in "0123456789abcdef" for c in s)
+
+
+def is_key(s):
+    return is_hex(s, 64)
+
+
+def parse_hash(s):
+    """'sha1:ab..' / 'sha256:cd..' / bare hex -> (kind, hex), or None."""
+    if not isinstance(s, str):
+        return None
+    s = s.strip().lower()
+    if ":" in s:
+        kind, _, hx = s.partition(":")
+    else:
+        hx = s
+        kind = {64: "sha256", 40: "sha1"}.get(len(s))
+    if kind in HASH_KINDS and is_hex(hx, HASH_KINDS[kind]):
+        return kind, hx
+    return None
+
+
+def dht_key(kind, hx):
+    """Where a hash lives in the table. SHA-256 is used as is; other kinds are mapped into the same space."""
+    if kind == "sha256":
+        return hx
+    return hashlib.sha256(f"{kind}:{hx}".encode()).hexdigest()
+
+
+def distance(a_hex, b_hex):
+    return int(a_hex, 16) ^ int(b_hex, 16)
+
+
+def bucket_index(own, other):
+    d = distance(own, other)
+    return d.bit_length() - 1 if d else -1
+
+
+def wayback_digest_to_hex(d):
+    """The Wayback Machine and Common Crawl give SHA-1 in base32."""
+    try:
+        raw = base64.b32decode(d.strip().upper())
+    except Exception:
+        return None
+    return raw.hex() if len(raw) == 20 else None
+
+
+# ---------------------------------------------------------------- links
+
+
+def _host_is_private(host):
+    if not host:
+        return True
+    h = host.strip("[]").lower()
+    if h == "localhost" or h.endswith(".localhost") or h.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast
+
+
+def link_problem(url, allow_private=False):
+    """Return why a link can't go in the shared table, or None if it can."""
+    if not isinstance(url, str) or not url or len(url) > MAX_URL_LEN:
+        return "too long or empty"
+    if any(ord(c) < 33 for c in url):
+        return "contains spaces or control characters"
+    p = urllib.parse.urlsplit(url)
+    scheme = p.scheme.lower()
+    if scheme not in LINK_SCHEMES:
+        return "unsupported kind of link"
+    if scheme in ("http", "https"):
+        if p.username or p.password:
+            return "contains a user name or password"
+        if not allow_private and _host_is_private(p.hostname):
+            return "points at a private address"
+        for name, _ in urllib.parse.parse_qsl(p.query, keep_blank_values=True):
+            n = name.lower()
+            if n in SECRET_PARAMS or n.startswith("x-amz-") or n.startswith("x-goog-"):
+                return "looks like a private link (it carries an access code)"
+    return None
+
+
+def is_onion(url):
+    return (urllib.parse.urlsplit(url).hostname or "").endswith(".onion")
+
+
+def downloadable(url):
+    return urllib.parse.urlsplit(url).scheme.lower() in ("http", "https") and not is_onion(url)
+
+
+def site_of(url):
+    p = urllib.parse.urlsplit(url)
+    if p.scheme in ("http", "https"):
+        host = (p.hostname or "").lower()
+        try:
+            ipaddress.ip_address(host)
+            return host  # an address is its own site
+        except ValueError:
+            pass
+        parts = host.split(".")
+        for n in (3, 2):  # longest shared suffix first
+            if len(parts) > n and ".".join(parts[-n:]) in SHARED_SUFFIXES:
+                return ".".join(parts[-(n + 1) :])
+        return ".".join(parts[-2:]) if len(parts) >= 2 else host
+    return p.scheme
+
+
+def is_archive(url):
+    return site_of(url) in ARCHIVE_SITES
+
+
+# ---------------------------------------------------------------- checking links
+
+
+class CheckResult:
+    """ok: the download matches. checked: it was actually downloaded.
+    gone: the link definitely no longer serves this file (wrong content, size, or 404/410)."""
+
+    def __init__(self, ok, reason, checked=True, gone=False, nbytes=0):
+        self.ok, self.reason, self.checked, self.gone, self.nbytes = ok, reason, checked, gone, nbytes
+
+    def __repr__(self):
+        return f"CheckResult({self.ok}, {self.reason!r}, checked={self.checked}, gone={self.gone})"
+
+
+def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30):
+    """Download a link directly (never through Tor) and compare it with the wanted hashes.
+
+    want is {"sha256": hex, "sha1": hex}; every hash given must match.
+    Links that can't be checked by downloading (.onion, magnet, ipfs, ed2k)
+    are not downloaded and come back unchecked.
+    """
+    if isinstance(want, str):
+        want = {"sha256": want}
+    want = {k: v for k, v in want.items() if k in HASH_KINDS and v}
+    if not want:
+        return CheckResult(False, "no hash to compare", checked=False)
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    if scheme not in ("http", "https"):
+        return CheckResult(False, "can't check this kind of link by downloading", checked=False)
+    if is_onion(url):
+        return CheckResult(False, "onion links are never downloaded, so they stay unchecked", checked=False)
+    if want_size is not None and want_size > max_bytes:
+        return CheckResult(False, "file is larger than the download limit", checked=False)
+    # An empty ProxyHandler keeps downloads direct even if a proxy is set in the environment.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    hs = {k: hashlib.new(k) for k in want}
+    got = 0
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            length = resp.headers.get("Content-Length")
+            enc = (resp.headers.get("Content-Encoding") or "identity").lower()
+            if length is not None and want_size is not None and enc == "identity":
+                if int(length) != want_size:
+                    return CheckResult(False, f"size differs ({length} bytes, expected {want_size})", gone=True)
+            limit = min(max_bytes, want_size) if want_size is not None else max_bytes
+            while True:
+                chunk = resp.read(1 << 16)
+                if not chunk:
+                    break
+                got += len(chunk)
+                if got > limit:
+                    if want_size is not None and got > want_size:
+                        return CheckResult(False, "download is bigger than the file", gone=True, nbytes=got)
+                    return CheckResult(False, "file is larger than the download limit", checked=False, nbytes=got)
+                for h in hs.values():
+                    h.update(chunk)
+    except urllib.error.HTTPError as e:
+        return CheckResult(False, f"download failed: HTTP {e.code}", gone=e.code in (404, 410), nbytes=got)
+    except Exception as e:  # network errors, timeouts
+        return CheckResult(False, f"download failed: {e}", nbytes=got)
+    for kind, h in hs.items():
+        if h.hexdigest() != want[kind]:
+            return CheckResult(False, "content differs", gone=True, nbytes=got)
+    return CheckResult(True, "matches", nbytes=got)
+
+
+# ---------------------------------------------------------------- where files came from
+
+
+def origin_urls(path):
+    """Addresses the operating system recorded for where a file was downloaded from."""
+    urls = []
+    if hasattr(os, "getxattr"):  # Linux: Chrome and others set this
+        try:
+            urls.append(os.getxattr(path, "user.xdg.origin.url").decode("utf-8", "replace"))
+        except OSError:
+            pass
+    if sys.platform == "darwin":  # macOS "Where from"
+        try:
+            out = subprocess.run(
+                ["xattr", "-px", "com.apple.metadata:kMDItemWhereFroms", path],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if out.returncode == 0:
+                data = plistlib.loads(bytes.fromhex("".join(out.stdout.split())))
+                urls.extend(u for u in data if isinstance(u, str))
+        except Exception:
+            pass
+    if os.name == "nt":  # Windows "Mark of the Web"
+        try:
+            with open(path + ":Zone.Identifier", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if line.startswith("HostUrl="):
+                        urls.append(line.split("=", 1)[1].strip())
+        except OSError:
+            pass
+    seen, out = set(), []
+    for u in urls:
+        if u and u not in seen and u != "about:internet":
+            seen.add(u)
+            out.append(u)
+    return out
+
+
+def walk_files(folder, min_size=0):
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(files):
+            p = os.path.join(root, name)
+            try:
+                if os.path.islink(p) or not os.path.isfile(p) or os.path.getsize(p) < min_size:
+                    continue
+            except OSError:
+                continue
+            yield p
+
+
+# ---------------------------------------------------------------- local database
+
+
+def data_dir():
+    base = os.environ.get("HASHLINKS_HOME") or os.path.join(
+        os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "hashlinks"
+    )
+    os.makedirs(base, exist_ok=True)
+    return base
+
+
+class LocalDB:
+    """What stays on your computer: links you announce, your own checks, and nodes you've reached."""
+
+    def __init__(self, path=None):
+        self.path = path or os.path.join(data_dir(), "hashlinks.db")
+        self.db = sqlite3.connect(self.path)
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS mine (
+                hash TEXT, url TEXT, size INTEGER, checked_at REAL, status TEXT,
+                PRIMARY KEY (hash, url));
+            CREATE TABLE IF NOT EXISTS checks (
+                hash TEXT, url TEXT, checked_at REAL, ok INTEGER, reason TEXT,
+                PRIMARY KEY (hash, url));
+            CREATE TABLE IF NOT EXISTS peers (
+                host TEXT, port INTEGER, last_ok REAL, PRIMARY KEY (host, port));
+        """)
+
+    # hash is stored as "kind:hex"
+    def add_mine(self, h, url, size, checked_at, status):
+        self.db.execute("INSERT OR REPLACE INTO mine VALUES (?,?,?,?,?)", (h, url, size, checked_at, status))
+        self.db.commit()
+
+    def mine(self):
+        rows = self.db.execute("SELECT hash, url, size, checked_at, status FROM mine").fetchall()
+        return [(h if ":" in h else "sha256:" + h, u, s, c, st) for h, u, s, c, st in rows]
+
+    def add_check(self, h, url, ok, reason):
+        self.db.execute("INSERT OR REPLACE INTO checks VALUES (?,?,?,?,?)", (h, url, time.time(), int(ok), reason))
+        self.db.commit()
+
+    def last_check(self, h, url):
+        row = self.db.execute("SELECT checked_at, ok, reason FROM checks WHERE hash=? AND url=?", (h, url)).fetchone()
+        return row
+
+    def add_peer(self, host, port):
+        self.db.execute("INSERT OR REPLACE INTO peers VALUES (?,?,?)", (host, int(port), time.time()))
+        self.db.commit()
+
+    def peers(self, limit=50):
+        return [
+            (h, p) for h, p in self.db.execute("SELECT host, port FROM peers ORDER BY last_ok DESC LIMIT ?", (limit,))
+        ]
+
+
+# ---------------------------------------------------------------- network
+
+
+class Contact:
+    __slots__ = ("id", "host", "port", "seen")
+
+    def __init__(self, id, host, port):
+        self.id, self.host, self.port, self.seen = id, host, int(port), time.time()
+
+    def triple(self):
+        return [self.id, self.host, self.port]
+
+    def __eq__(self, other):
+        return isinstance(other, Contact) and self.id == other.id
+
+    def __hash__(self):
+        return hash(self.id)
+
+    def __repr__(self):
+        return f"Contact({self.id[:8]}, {self.host}:{self.port})"
+
+
+class RoutingTable:
+    def __init__(self, own_id):
+        self.own = own_id
+        self.buckets = [[] for _ in range(ID_BITS)]
+
+    def add(self, c):
+        i = bucket_index(self.own, c.id)
+        if i < 0:
+            return
+        b = self.buckets[i]
+        for j, old in enumerate(b):
+            if old.id == c.id:
+                old.host, old.port, old.seen = c.host, c.port, time.time()
+                b.append(b.pop(j))
+                return
+        if len(b) < K:
+            b.append(c)
+        # A full bucket keeps its long-lived nodes (Kademlia prefers them);
+        # dead ones are removed when a request to them fails.
+
+    def remove(self, node_id):
+        i = bucket_index(self.own, node_id)
+        if i >= 0:
+            self.buckets[i] = [c for c in self.buckets[i] if c.id != node_id]
+
+    def all(self):
+        return [c for b in self.buckets for c in b]
+
+    def closest(self, target, n=K, exclude=None):
+        cs = [c for c in self.all() if c.id != exclude]
+        cs.sort(key=lambda c: distance(c.id, target))
+        return cs[:n]
+
+    def __len__(self):
+        return sum(len(b) for b in self.buckets)
+
+
+async def socks5_open(proxy_host, proxy_port, host, port, timeout):
+    """Open a TCP stream through a SOCKS5 proxy such as Tor (127.0.0.1:9050)."""
+    r, w = await asyncio.wait_for(asyncio.open_connection(proxy_host, proxy_port), timeout)
+    w.write(b"\x05\x01\x00")
+    await w.drain()
+    if await asyncio.wait_for(r.readexactly(2), timeout) != b"\x05\x00":
+        w.close()
+        raise ConnectionError("proxy refused")
+    hb = host.encode("idna")
+    w.write(b"\x05\x01\x00\x03" + bytes([len(hb)]) + hb + struct.pack(">H", port))
+    await w.drain()
+    head = await asyncio.wait_for(r.readexactly(4), timeout)
+    if head[1] != 0:
+        w.close()
+        raise ConnectionError(f"proxy could not connect (code {head[1]})")
+    atyp = head[3]
+    if atyp == 1:
+        await r.readexactly(4 + 2)
+    elif atyp == 3:
+        n = (await r.readexactly(1))[0]
+        await r.readexactly(n + 2)
+    elif atyp == 4:
+        await r.readexactly(16 + 2)
+    return r, w
+
+
+def _clean_via(v):
+    return v if isinstance(v, str) and re.fullmatch(r"[a-z0-9-]{1,20}", v) else None
+
+
+class Node:
+    """One member of the shared table.
+
+    A node started with a port serves others. A node with port=None (always
+    the case with Tor) only asks: it never stores records for others and
+    others never add it to their tables. A node whose port others can't
+    reach also only asks.
+    """
+
+    def __init__(
+        self,
+        host="0.0.0.0",
+        port=None,
+        node_id=None,
+        socks=None,
+        allow_private=False,
+        timeout=None,
+        db=None,
+        ttl=TTL,
+        check_budget=0,
+    ):
+        self.id = node_id or secrets.token_hex(32)
+        self.host = host
+        self.port = port
+        self.socks = socks  # (host, port) of Tor's SOCKS proxy, or None
+        self.allow_private = allow_private
+        self.timeout = timeout or (60 if socks else 10)
+        self.table = RoutingTable(self.id)
+        self.store = {}  # key -> {url: {"seen", "checked", "size", "via"}}
+        self.kinds = {}  # key -> "sha1:hex" / "sha256:hex"
+        self.db = db
+        self.ttl = ttl
+        self.reachable = True
+        self.check_budget = check_budget  # bytes per day this node may download to check links
+        self._spent = []  # (time, bytes)
+        self.server = None
+        self._rate = {}
+        self._tasks = []
+
+    # ---- serving
+
+    @property
+    def serving(self):
+        return bool(self.server) and not self.socks and self.reachable
+
+    async def start(self):
+        if self.port is not None:
+            if self.socks:
+                raise ValueError("a node that uses Tor only asks; it doesn't serve")
+            self.server = await asyncio.start_server(self._serve, self.host, self.port)
+            self.port = self.server.sockets[0].getsockname()[1]
+        return self
+
+    async def run_background(self):
+        self._tasks = [
+            asyncio.ensure_future(self._loop(self.expire, 600)),
+            asyncio.ensure_future(self._loop(self.replicate, REPLICATE_EVERY)),
+            asyncio.ensure_future(self._loop(self.republish_mine, REPUBLISH_EVERY, first=0)),
+        ]
+        if self.check_budget > 0:
+            self._tasks.append(asyncio.ensure_future(self._loop(self.volunteer_check, VOLUNTEER_EVERY)))
+
+    async def _loop(self, fn, every, first=None):
+        await asyncio.sleep(every if first is None else first)
+        while True:
+            try:
+                await fn()
+            except Exception as e:
+                print(f"background job failed: {e}", file=sys.stderr)
+            await asyncio.sleep(every)
+
+    async def stop(self):
+        for t in self._tasks:
+            t.cancel()
+        if self.server:
+            self.server.close()
+            await self.server.wait_closed()
+
+    async def _serve(self, reader, writer):
+        try:
+            line = await asyncio.wait_for(reader.readline(), self.timeout)
+            if not line or len(line) > MAX_MSG:
+                return
+            msg = json.loads(line)
+            peer = writer.get_extra_info("peername")
+            addr = peer[0] if peer else None
+            if isinstance(msg, dict) and msg.get("type") == "reach_me":
+                reply = await self._reach_back(msg, addr)
+            else:
+                reply = self.handle(msg, addr)
+            data = json.dumps(reply, separators=(",", ":")).encode() + b"\n"
+            if len(data) <= MAX_MSG:
+                writer.write(data)
+                await writer.drain()
+        except Exception:
+            pass
+        finally:
+            writer.close()
+
+    async def _reach_back(self, msg, addr):
+        """Tell a node whether its port can be reached. Only ever connects back to the asker's own address."""
+        frm = msg.get("from") or {}
+        port = msg.get("port")
+        if not addr or not isinstance(port, int) or not 0 < port < 65536 or not is_key(frm.get("id")):
+            return {"id": self.id, "reachable": False}
+        if not self._allow_store(addr):
+            return {"error": "too many requests, slow down"}
+        try:
+            r, w = await asyncio.wait_for(asyncio.open_connection(addr, port), 5)
+            try:
+                w.write(json.dumps({"type": "ping", "from": {"id": self.id, "port": None}}).encode() + b"\n")
+                await w.drain()
+                line = await asyncio.wait_for(r.readline(), 5)
+            finally:
+                w.close()
+            ok = json.loads(line).get("id") == frm.get("id")
+        except Exception:
+            ok = False
+        return {"id": self.id, "reachable": ok}
+
+    def _note_sender(self, msg, addr):
+        frm = msg.get("from") or {}
+        sid, sport = frm.get("id"), frm.get("port")
+        if is_key(sid) and isinstance(sport, int) and 0 < sport < 65536 and addr:
+            if self.allow_private or not _host_is_private(addr):
+                self.table.add(Contact(sid, addr, sport))
+
+    def _allow_store(self, addr):
+        now = time.time()
+        stamps = [t for t in self._rate.get(addr, []) if now - t < 60]
+        if len(stamps) >= STORES_PER_MINUTE:
+            self._rate[addr] = stamps
+            return False
+        stamps.append(now)
+        self._rate[addr] = stamps
+        return True
+
+    def handle(self, msg, addr):
+        if not isinstance(msg, dict):
+            return {"error": "bad message"}
+        self._note_sender(msg, addr)
+        kind = msg.get("type")
+        if kind == "ping":
+            return {"id": self.id}
+        if kind == "find_node":
+            target = msg.get("target")
+            if not is_key(target):
+                return {"error": "bad target"}
+            return {"id": self.id, "nodes": [c.triple() for c in self.table.closest(target)]}
+        if kind == "find_links":
+            key = msg.get("key")
+            if not is_key(key):
+                return {"error": "bad key"}
+            return {
+                "id": self.id,
+                "hash": self.kinds.get(key),
+                "links": self.links_for(key),
+                "nodes": [c.triple() for c in self.table.closest(key)],
+            }
+        if kind == "store":
+            if not self._allow_store(addr):
+                return {"error": "too many stores, slow down"}
+            ok, why = self.accept(msg.get("key"), msg.get("links"), msg.get("hash"))
+            return {"id": self.id, "ok": ok, "why": why}
+        return {"error": "unknown message"}
+
+    def accept(self, key, links, hash_label=None):
+        if not is_key(key):
+            return False, "bad key"
+        if hash_label is None:
+            hash_label = "sha256:" + key
+        parsed = parse_hash(hash_label)
+        if not parsed or dht_key(*parsed) != key:
+            return False, "hash doesn't match key"
+        if not isinstance(links, list) or not links or len(links) > MAX_LINKS_PER_HASH:
+            return False, "bad links"
+        if key not in self.store and len(self.store) >= MAX_KEYS:
+            return False, "full"
+        now = time.time()
+        rec = self.store.setdefault(key, {})
+        taken = 0
+        for link in links:
+            if not isinstance(link, dict):
+                continue
+            url = link.get("url")
+            if link_problem(url, self.allow_private):
+                continue
+            seen = link.get("seen")
+            seen = min(float(seen), now) if isinstance(seen, (int, float)) else now
+            if now - seen > self.ttl:
+                continue
+            checked = link.get("checked")
+            checked = min(float(checked), now) if isinstance(checked, (int, float)) else None
+            size = link.get("size") if isinstance(link.get("size"), int) and link["size"] >= 0 else None
+            via = _clean_via(link.get("via"))
+            old = rec.get(url)
+            if old:
+                old["seen"] = max(old["seen"], seen)
+                if checked and (not old["checked"] or checked > old["checked"]):
+                    old["checked"] = checked
+                old["size"] = old["size"] if old["size"] is not None else size
+                old["via"] = old["via"] or via
+            else:
+                rec[url] = {"seen": seen, "checked": checked, "size": size, "via": via}
+            taken += 1
+        if len(rec) > MAX_LINKS_PER_HASH:  # keep the most recently confirmed links
+            keep = sorted(rec.items(), key=lambda kv: kv[1]["seen"], reverse=True)[:MAX_LINKS_PER_HASH]
+            self.store[key] = dict(keep)
+        if self.store.get(key):
+            self.kinds[key] = f"{parsed[0]}:{parsed[1]}"
+        else:
+            self.store.pop(key, None)
+        return taken > 0, None if taken else "no usable links"
+
+    def links_for(self, key):
+        now = time.time()
+        rec = self.store.get(key) or {}
+        return [{"url": u, **v} for u, v in rec.items() if now - v["seen"] <= self.ttl]
+
+    def drop_link(self, key, url):
+        rec = self.store.get(key)
+        if rec and url in rec:
+            del rec[url]
+            if not rec:
+                self.store.pop(key, None)
+                self.kinds.pop(key, None)
+
+    async def expire(self):
+        now = time.time()
+        for key in list(self.store):
+            rec = {u: v for u, v in self.store[key].items() if now - v["seen"] <= self.ttl}
+            if rec:
+                self.store[key] = rec
+            else:
+                del self.store[key]
+                self.kinds.pop(key, None)
+
+    # ---- asking
+
+    async def _open(self, host, port):
+        if self.socks:
+            return await socks5_open(self.socks[0], self.socks[1], host, port, self.timeout)
+        return await asyncio.wait_for(asyncio.open_connection(host, port), self.timeout)
+
+    async def rpc(self, contact_or_addr, msg):
+        if isinstance(contact_or_addr, Contact):
+            host, port, cid = contact_or_addr.host, contact_or_addr.port, contact_or_addr.id
+        else:
+            (host, port), cid = contact_or_addr, None
+        msg = dict(msg, **{"from": {"id": self.id, "port": self.port if self.serving else None}})
+        try:
+            r, w = await self._open(host, port)
+            try:
+                w.write(json.dumps(msg, separators=(",", ":")).encode() + b"\n")
+                await w.drain()
+                line = await asyncio.wait_for(r.readline(), self.timeout)
+            finally:
+                w.close()
+            if not line or len(line) > MAX_MSG:
+                raise ConnectionError("empty reply")
+            reply = json.loads(line)
+            if not isinstance(reply, dict):
+                raise ValueError("bad reply")
+        except Exception:
+            if cid:
+                self.table.remove(cid)
+            return None
+        rid = reply.get("id")
+        if is_key(rid):
+            self.table.add(Contact(rid, host, port))
+            if self.db:
+                self.db.add_peer(host, port)
+        return reply
+
+    def _contacts_from(self, reply):
+        out = []
+        for t in (reply or {}).get("nodes") or []:
+            try:
+                nid, host, port = t
+                if is_key(nid) and nid != self.id and isinstance(host, str) and 0 < int(port) < 65536:
+                    if self.allow_private or not _host_is_private(host):
+                        out.append(Contact(nid, host, int(port)))
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    async def bootstrap(self, addrs):
+        if self.server and not self.socks:
+            self.reachable = False  # don't advertise the port until another node has reached it
+        replies = await asyncio.gather(*(self.rpc(tuple(a), {"type": "ping"}) for a in addrs))
+        if not any(replies):
+            self.reachable = True
+            return False
+        if self.server and not self.socks:
+            await self.check_reachable()
+        await self.lookup_nodes(self.id)
+        return True
+
+    async def check_reachable(self):
+        """Ask up to three other nodes to connect back. If none can, only ask, don't serve."""
+        others = self.table.all()[:3]
+        if not others:
+            self.reachable = True
+            return True
+        self.reachable = False  # don't advertise the port while asking
+        replies = await asyncio.gather(*(self.rpc(c, {"type": "reach_me", "port": self.port}) for c in others))
+        answers = [r.get("reachable") for r in replies if r and "reachable" in r]
+        self.reachable = any(answers) if answers else True
+        return self.reachable
+
+    async def _iterate(self, target, want_links=False):
+        shortlist = {c.id: c for c in self.table.closest(target)}
+        asked, links = set(), {}
+        while True:
+            closest_k = sorted(shortlist.values(), key=lambda c: distance(c.id, target))[:K]
+            pending = [c for c in closest_k if c.id not in asked][:ALPHA]
+            if not pending:
+                break
+            msg = {"type": "find_links", "key": target} if want_links else {"type": "find_node", "target": target}
+            replies = await asyncio.gather(*(self.rpc(c, msg) for c in pending))
+            for c, rep in zip(pending, replies):
+                asked.add(c.id)
+                if rep is None:
+                    shortlist.pop(c.id, None)
+                    continue
+                for nc in self._contacts_from(rep):
+                    shortlist.setdefault(nc.id, nc)
+                if want_links:
+                    for link in rep.get("links") or []:
+                        url = link.get("url") if isinstance(link, dict) else None
+                        if link_problem(url, self.allow_private):
+                            continue
+                        old = links.get(url)
+                        if not old:
+                            links[url] = {
+                                "url": url,
+                                "seen": None,
+                                "checked": None,
+                                "size": None,
+                                "via": None,
+                                "holders": 0,
+                            }
+                            old = links[url]
+                        old["holders"] += 1
+                        for f in ("seen", "checked"):
+                            v = link.get(f)
+                            if isinstance(v, (int, float)) and (old[f] is None or v > old[f]):
+                                old[f] = v
+                        if old["size"] is None and isinstance(link.get("size"), int):
+                            old["size"] = link["size"]
+                        old["via"] = old["via"] or _clean_via(link.get("via"))
+        alive = sorted(shortlist.values(), key=lambda c: distance(c.id, target))[:K]
+        return alive, list(links.values())
+
+    async def lookup_nodes(self, target):
+        nodes, _ = await self._iterate(target)
+        return nodes
+
+    async def lookup(self, key):
+        """Links the network holds for a table key. Also includes this node's own copy."""
+        _, links = await self._iterate(key, want_links=True)
+        by_url = {lk["url"]: lk for lk in links}
+        for lk in self.links_for(key):
+            if lk["url"] not in by_url:
+                by_url[lk["url"]] = dict(lk, holders=1)
+        return sorted(by_url.values(), key=lambda lk: (lk["checked"] is None, -(lk["checked"] or 0)))
+
+    async def lookup_file(self, hashes):
+        """Links for a file, by every hash we know for it. hashes is {"sha256": hex, "sha1": hex}."""
+        out = {}
+        for kind, hx in hashes.items():
+            if kind not in HASH_KINDS or not hx:
+                continue
+            for lk in await self.lookup(dht_key(kind, hx)):
+                lk["hash"] = f"{kind}:{hx}"
+                prev = out.get(lk["url"])
+                if not prev or (lk["checked"] or 0) > (prev["checked"] or 0):
+                    out[lk["url"]] = lk
+        return sorted(out.values(), key=lambda lk: (lk["checked"] is None, -(lk["checked"] or 0)))
+
+    async def announce(self, hash_label, links):
+        """Store links on the nodes closest to the hash. Returns how many nodes took them."""
+        parsed = parse_hash(hash_label)
+        if not parsed:
+            raise ValueError(f"not a hash: {hash_label}")
+        label = f"{parsed[0]}:{parsed[1]}"
+        key = dht_key(*parsed)
+        links = [lk for lk in links if not link_problem(lk["url"], self.allow_private)]
+        if not links:
+            return 0
+        nodes = await self.lookup_nodes(key)
+        msg = {"type": "store", "key": key, "hash": label, "links": links}
+        replies = await asyncio.gather(*(self.rpc(c, msg) for c in nodes))
+        took = sum(1 for r in replies if r and r.get("ok"))
+        if self.serving:
+            ok, _ = self.accept(key, links, label)
+            took += 1 if ok else 0
+        return took
+
+    async def replicate(self):
+        """Copy what this node holds to the nodes now closest to each hash."""
+        for key in list(self.store):
+            links = self.links_for(key)
+            if not links:
+                continue
+            nodes = self.table.closest(key)
+            msg = {"type": "store", "key": key, "hash": self.kinds.get(key), "links": links}
+            await asyncio.gather(*(self.rpc(c, msg) for c in nodes))
+
+    async def republish_mine(self):
+        """Re-announce the links this computer added, rechecking old ones first."""
+        if not self.db:
+            return
+        now = time.time()
+        groups = {}
+        for label, url, size, checked_at, status in self.db.mine():
+            if status == "failed":
+                continue
+            if status == "matches" and (checked_at is None or now - checked_at > RECHECK_AFTER):
+                kind, hx = parse_hash(label)
+                res = await asyncio.get_running_loop().run_in_executor(None, check_link, url, {kind: hx}, size)
+                if res.gone:
+                    self.db.add_mine(label, url, size, now, "failed")
+                    continue
+                if res.ok:
+                    checked_at = now
+                    self.db.add_mine(label, url, size, now, "matches")
+            groups.setdefault(label, []).append(
+                {"url": url, "checked": checked_at if status == "matches" else None, "size": size}
+            )
+        for label, links in groups.items():
+            await self.announce(label, links)
+
+    def _budget_left(self):
+        now = time.time()
+        self._spent = [(t, n) for t, n in self._spent if now - t < 86400]
+        return self.check_budget - sum(n for _, n in self._spent)
+
+    async def volunteer_check(self):
+        """Download one link this node holds and confirm it, within the daily budget.
+        A link that clearly no longer serves the file is dropped from this node."""
+        left = self._budget_left()
+        if left <= 0:
+            return None
+        now = time.time()
+        candidates = []
+        for key, rec in self.store.items():
+            label = self.kinds.get(key)
+            if not label:
+                continue
+            for url, v in rec.items():
+                if not downloadable(url) or v.get("size") is None or v["size"] > left:
+                    continue
+                if v.get("checked") and now - v["checked"] < RECHECK_AFTER:
+                    continue
+                candidates.append((key, label, url, v["size"]))
+        if not candidates:
+            return None
+        key, label, url, size = random.choice(candidates)
+        kind, hx = parse_hash(label)
+        res = await asyncio.get_running_loop().run_in_executor(
+            None, lambda: check_link(url, {kind: hx}, size, max_bytes=left)
+        )
+        self._spent.append((time.time(), max(res.nbytes, 0)))
+        if res.ok and key in self.store and url in self.store[key]:
+            self.store[key][url]["checked"] = time.time()
+        elif res.gone:
+            self.drop_link(key, url)
+        return url, res
+
+
+# ---------------------------------------------------------------- importing from public archives
+
+
+def _get_json(url, timeout=60):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def wayback_records(url_prefix, limit=1000):
+    """Captures of a site or folder from the Wayback Machine's index, each with its own SHA-1.
+
+    Yields ("sha1:hex", link) where link opens the archived copy exactly as captured.
+    """
+    base = os.environ.get("HASHLINKS_WAYBACK_CDX", "https://web.archive.org/cdx/search/cdx")
+    q = urllib.parse.urlencode(
+        {
+            "url": url_prefix,
+            "matchType": "prefix",
+            "output": "json",
+            "fl": "timestamp,original,digest,mimetype",
+            "filter": "statuscode:200",
+            "collapse": "digest",
+            "limit": str(limit),
+        }
+    )
+    rows = _get_json(f"{base}?{q}")
+    if not rows:
+        return
+    header = rows[0]
+    for row in rows[1:]:
+        r = dict(zip(header, row))
+        hx = wayback_digest_to_hex(r.get("digest", ""))
+        if not hx or (r.get("mimetype") or "").startswith("text/html"):
+            continue  # web pages change too often to be useful here; files are the point
+        link = f"https://web.archive.org/web/{r['timestamp']}id_/{r['original']}"
+        if not link_problem(link):
+            yield f"sha1:{hx}", {"url": link, "via": "wayback"}
+
+
+def commons_records(category, limit=1000):
+    """Files in a Wikimedia Commons category, each with the SHA-1 and size Commons publishes."""
+    base = os.environ.get("HASHLINKS_COMMONS_API", "https://commons.wikimedia.org/w/api.php")
+    title = category if category.lower().startswith("category:") else f"Category:{category}"
+    params = {
+        "action": "query",
+        "format": "json",
+        "generator": "categorymembers",
+        "gcmtitle": title,
+        "gcmtype": "file",
+        "gcmlimit": "50",
+        "prop": "imageinfo",
+        "iiprop": "sha1|url|size",
+    }
+    n = 0
+    while n < limit:
+        data = _get_json(f"{base}?{urllib.parse.urlencode(params)}")
+        for page in ((data.get("query") or {}).get("pages") or {}).values():
+            for info in page.get("imageinfo") or []:
+                hx, url, size = info.get("sha1"), info.get("url"), info.get("size")
+                if is_hex(hx, 40) and url and not link_problem(url):
+                    yield f"sha1:{hx}", {"url": url, "size": size if isinstance(size, int) else None, "via": "commons"}
+                    n += 1
+                    if n >= limit:
+                        return
+        cont = data.get("continue")
+        if not cont:
+            return
+        params.update(cont)
+        time.sleep(1)  # be polite
+
+
+# ---------------------------------------------------------------- command line
+
+
+def parse_addr(s):
+    host, _, port = s.rpartition(":")
+    if not host:
+        host, port = s, DEFAULT_PORT
+    return host.strip("[]"), int(port)
+
+
+def fmt_time(t):
+    return time.strftime("%Y-%m-%d", time.localtime(t)) if t else "never"
+
+
+def fmt_size(n):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def parse_size(s):
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kmgt]?i?b?)?\s*", str(s).lower())
+    if not m:
+        raise argparse.ArgumentTypeError(f"not a size: {s}")
+    mult = {"": 1, "b": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30, "t": 1 << 40}
+    unit = (m.group(2) or "").replace("i", "").replace("b", "") or ""
+    return int(float(m.group(1)) * mult[unit])
+
+
+def safety_summary(links):
+    """How many links have been checked, and on how many separate sites."""
+    checked = [lk for lk in links if lk.get("checked")]
+    return len(checked), len({site_of(lk["url"]) for lk in checked})
+
+
+async def client_node(args, db):
+    socks = parse_addr(args.tor) if args.tor else None
+    node = Node(socks=socks, db=db, allow_private=args.allow_private)
+    addrs = [parse_addr(b) for b in (args.bootstrap or [])] + db.peers()
+    if not addrs:
+        sys.exit("No nodes to join yet. Give one with --bootstrap HOST:PORT; it's remembered after that.")
+    if not await node.bootstrap(addrs):
+        sys.exit("Couldn't reach any node to join the network.")
+    return node
+
+
+def resolve_target(s):
+    """A file or a hash -> (hashes, size, path)."""
+    if os.path.isfile(s):
+        hashes, size = file_hashes(s)
+        return hashes, size, s
+    parsed = parse_hash(s)
+    if parsed:
+        return {parsed[0]: parsed[1]}, None, None
+    sys.exit(f"{s} is neither a file nor a SHA-256 or SHA-1 hash")
+
+
+def gather_links(hashes, size, urls, allow_private, max_bytes, db=None):
+    out = []
+    for url in urls:
+        why = link_problem(url, allow_private)
+        if why:
+            print(f"  skipped {url}: {why}")
+            continue
+        res = check_link(url, hashes, size, max_bytes=max_bytes)
+        if db and res.checked:
+            db.add_check("sha256:" + hashes["sha256"], url, res.ok, res.reason)
+        if res.ok:
+            print(f"  checked {url}: matches")
+            out.append((url, "matches"))
+        elif not res.checked:
+            print(f"  kept {url} unchecked: {res.reason}")
+            out.append((url, "unchecked"))
+        else:
+            print(f"  left out {url}: {res.reason}")
+    return out
+
+
+async def cmd_add(args):
+    db = LocalDB()
+    hashes, size, path = resolve_target(args.file)
+    if size is None:
+        sys.exit("add needs the file itself, so its links can be checked")
+    print(f"{path}  sha256:{hashes['sha256']}")
+    good = gather_links(hashes, size, args.url, args.allow_private, args.max_check, db)
+    if not good:
+        sys.exit("No usable links to add.")
+    now = time.time()
+    label = "sha256:" + hashes["sha256"]
+    for url, status in good:
+        db.add_mine(label, url, size, now if status == "matches" else None, status)
+    node = await client_node(args, db)
+    links = [{"url": u, "checked": now if s == "matches" else None, "size": size} for u, s in good]
+    took = await node.announce(label, links)
+    print(f"Announced {len(links)} link(s); {took} node(s) stored them.")
+    print("Links fade after a day unless a running node announces them again (hashlinks node).")
+
+
+async def cmd_lookup(args):
+    db = LocalDB()
+    node = await client_node(args, db)
+    for target in args.target:
+        hashes, size, path = resolve_target(target)
+        links = await node.lookup_file(hashes)
+        print(f"{path or target}")
+        if args.check and size is not None:
+            for lk in links:
+                res = check_link(lk["url"], hashes, size, max_bytes=args.max_check)
+                if res.checked:
+                    db.add_check("sha256:" + hashes["sha256"], lk["url"], res.ok, res.reason)
+                    lk["checked"] = time.time() if res.ok else None
+                    lk["note"] = "matches now" if res.ok else res.reason
+        if not links:
+            print("  no known links")
+            continue
+        for lk in links:
+            state = f"checked {fmt_time(lk['checked'])}" if lk.get("checked") else "unchecked"
+            extra = [state, f"held by {lk['holders']} node(s)"]
+            if lk.get("via"):
+                extra.append(f"from {lk['via']}")
+            note = f" ({lk['note']})" if lk.get("note") else ""
+            print(f"  {lk['url']}  [{', '.join(extra)}]{note}")
+        n, sites = safety_summary(links)
+        print(f"  {n} checked link(s) on {sites} site(s)")
+
+
+async def cmd_scan(args):
+    db = LocalDB()
+    found = [(p, urls) for p in walk_files(args.folder) for urls in [origin_urls(p)] if urls]
+    print(f"{len(found)} file(s) remember where they were downloaded from.")
+    for p, urls in found:
+        print(f"{p}\n  " + "\n  ".join(urls))
+    if not args.announce or not found:
+        return
+    node = await client_node(args, db)
+    total = 0
+    for p, urls in found:
+        hashes, size = file_hashes(p)
+        print(f"{p}")
+        good = gather_links(hashes, size, urls, args.allow_private, args.max_check, db)
+        good = [u for u, s in good if s == "matches"]  # from a scan, only links that still match
+        now = time.time()
+        label = "sha256:" + hashes["sha256"]
+        for url in good:
+            db.add_mine(label, url, size, now, "matches")
+        if good:
+            await node.announce(label, [{"url": u, "checked": now, "size": size} for u in good])
+            total += len(good)
+    print(f"Announced {total} checked link(s).")
+
+
+async def safe_report(
+    node, db, files, min_sites=2, recheck_days=30, budget=5 << 30, trust_others=False, max_check=1 << 30, out=print
+):
+    """Sort files by how safely they could be deleted. Nothing is ever deleted."""
+    groups = {"safe": [], "some": [], "none": [], "skipped": []}
+    fresh = recheck_days * 86400
+    spent = 0
+    for path in files:
+        try:
+            hashes, size = file_hashes(path)
+        except OSError as e:
+            groups["skipped"].append((path, f"can't read: {e}"))
+            continue
+        label = "sha256:" + hashes["sha256"]
+        links = await node.lookup_file(hashes)
+        confirmed, others, unchecked, budget_hit = set(), set(), 0, False
+        # archives first, then links someone checked recently
+        links.sort(key=lambda lk: (not is_archive(lk["url"]), -(lk["checked"] or 0)))
+        for lk in links:
+            url, site = lk["url"], site_of(lk["url"])
+            if not downloadable(url):
+                unchecked += 1
+                continue
+            if site in confirmed:
+                continue
+            if len(confirmed) >= min_sites:
+                break
+            prev = db.last_check(label, url)
+            if prev and time.time() - prev[0] < fresh:
+                if prev[1]:
+                    confirmed.add(site)
+                continue
+            if spent + size > budget:
+                budget_hit = True
+                if trust_others and lk.get("checked") and time.time() - lk["checked"] < fresh:
+                    others.add(site)
+                continue
+            res = await asyncio.get_running_loop().run_in_executor(
+                None, lambda u=url, h=hashes, n=size: check_link(u, h, n, max_bytes=max_check)
+            )
+            spent += res.nbytes
+            if res.checked:
+                db.add_check(label, url, res.ok, res.reason)
+            if res.ok:
+                confirmed.add(site)
+            elif not res.checked and trust_others and lk.get("checked") and time.time() - lk["checked"] < fresh:
+                others.add(site)
+        sites = confirmed | (others if trust_others else set())
+        entry = (path, size, sorted(confirmed), sorted(others - confirmed), unchecked, budget_hit)
+        if len(sites) >= min_sites:
+            groups["safe"].append(entry)
+        elif sites or unchecked:
+            groups["some"].append(entry)
+        elif budget_hit:
+            groups["skipped"].append((path, "download limit reached before any copy was confirmed"))
+        else:
+            groups["none"].append(entry)
+
+    def show(title, entries):
+        if not entries:
+            return
+        total = sum(e[1] for e in entries)
+        out(f"\n{title}: {len(entries)} file(s), {fmt_size(total)}")
+        for path, _size, conf, oth, unch, _ in entries:
+            bits = []
+            if conf:
+                bits.append("confirmed on " + ", ".join(conf))
+            if oth:
+                bits.append("others say " + ", ".join(oth))
+            if unch:
+                bits.append(f"{unch} unchecked link(s)")
+            out(f"  {path}" + (f"  ({'; '.join(bits)})" if bits else ""))
+
+    show(f"Safe to delete (exact copies on {min_sites}+ sites)", groups["safe"])
+    show("Some copies, but fewer than that", groups["some"])
+    show("No known copy anywhere (keep these)", groups["none"])
+    if groups["skipped"]:
+        out(f"\nNot sorted: {len(groups['skipped'])} file(s)")
+        for path, why in groups["skipped"]:
+            out(f"  {path}: {why}")
+    out(f"\nDownloaded {fmt_size(spent)} to confirm copies. Nothing was deleted.")
+    return groups
+
+
+async def cmd_safe(args):
+    db = LocalDB()
+    node = await client_node(args, db)
+    files = list(walk_files(args.folder, min_size=args.min_size))
+    print(f"Checking {len(files)} file(s) in {args.folder}")
+    await safe_report(
+        node,
+        db,
+        files,
+        min_sites=args.min_sites,
+        recheck_days=args.recheck_days,
+        budget=args.max_download,
+        trust_others=args.trust_others,
+        max_check=args.max_check,
+    )
+
+
+async def cmd_import(args):
+    db = LocalDB()
+    source = {"wayback": wayback_records, "commons": commons_records}[args.source]
+    loop = asyncio.get_running_loop()
+    records = await loop.run_in_executor(None, lambda: list(source(args.what, limit=args.limit)))
+    print(f"Found {len(records)} file(s) with a published hash.")
+    if not records or args.dry_run:
+        for label, link in records[:20]:
+            print(f"  {label}  {link['url']}")
+        return
+    node = await client_node(args, db)
+    grouped = {}
+    for label, link in records:
+        grouped.setdefault(label, []).append(link)
+    done = 0
+    for label, links in grouped.items():
+        for lk in links:
+            db.add_mine(label, lk["url"], lk.get("size"), None, "imported")
+        await node.announce(label, links)
+        done += 1
+        if done % 100 == 0:
+            print(f"  announced {done} of {len(grouped)}")
+    print(f"Announced {len(records)} link(s) for {len(grouped)} file(s).")
+    print("They count as unchecked until someone downloads and confirms them.")
+
+
+async def cmd_node(args):
+    db = LocalDB()
+    node = Node(host=args.host, port=args.port, db=db, allow_private=args.allow_private, check_budget=args.check_budget)
+    await node.start()
+    print(f"hashlinks {VERSION} node {node.id[:16]} listening on {args.host}:{node.port}")
+    addrs = [parse_addr(b) for b in (args.bootstrap or [])] + db.peers()
+    if addrs:
+        ok = await node.bootstrap(addrs)
+        print(
+            f"Joined the network with {len(node.table)} known node(s)."
+            if ok
+            else "Couldn't reach any known node; waiting for others to find this one."
+        )
+        if ok and not node.reachable:
+            print(
+                f"Other nodes can't reach port {node.port}, so this node will only ask, not serve. "
+                f"Forward TCP {node.port} on your router to serve others."
+            )
+    else:
+        print("No other nodes known; this node is the first. Give others its address to join.")
+    if args.check_budget:
+        print(f"Checking links in the background, up to {fmt_size(args.check_budget)} a day.")
+    await node.run_background()
+    try:
+        while True:
+            await asyncio.sleep(3600)
+            print(f"{time.strftime('%H:%M')} {len(node.table)} nodes known, {len(node.store)} hashes held")
+    finally:
+        await node.stop()
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="hashlinks", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--version", action="version", version=VERSION)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def net(p):
+        p.add_argument(
+            "--bootstrap", action="append", metavar="HOST:PORT", help="a node to join through (remembered afterwards)"
+        )
+        p.add_argument(
+            "--tor",
+            nargs="?",
+            const="127.0.0.1:9050",
+            metavar="HOST:PORT",
+            help="send lookups and announcements through Tor (downloads never use Tor)",
+        )
+        p.add_argument(
+            "--max-check",
+            type=parse_size,
+            default=1 << 30,
+            metavar="SIZE",
+            help="largest file to download when checking a link (default 1G)",
+        )
+        p.add_argument("--allow-private", action="store_true", help=argparse.SUPPRESS)
+
+    p = sub.add_parser("add", help="check links for a file and announce them")
+    p.add_argument("file")
+    p.add_argument("url", nargs="+")
+    net(p)
+    p = sub.add_parser("lookup", help="find where files can be downloaded")
+    p.add_argument("target", nargs="+", help="files, or hashes (sha256:..., sha1:... or bare hex)")
+    p.add_argument("--check", action="store_true", help="download each link now and confirm it")
+    net(p)
+    p = sub.add_parser("scan", help="list files that remember where they were downloaded from")
+    p.add_argument("folder")
+    p.add_argument("--announce", action="store_true", help="check those addresses and announce the ones that match")
+    net(p)
+    p = sub.add_parser("safe", help="sort a folder by which files have confirmed copies elsewhere")
+    p.add_argument("folder")
+    p.add_argument("--min-sites", type=int, default=2, help="separate sites needed to call a file safe (default 2)")
+    p.add_argument("--recheck-days", type=int, default=30, help="trust your own checks this long (default 30)")
+    p.add_argument(
+        "--max-download",
+        type=parse_size,
+        default=5 << 30,
+        metavar="SIZE",
+        help="most to download in total while confirming copies (default 5G)",
+    )
+    p.add_argument("--min-size", type=parse_size, default=0, metavar="SIZE", help="skip smaller files")
+    p.add_argument(
+        "--trust-others",
+        action="store_true",
+        help="also count links other people checked, when you can't download them yourself",
+    )
+    net(p)
+    p = sub.add_parser("import", help="announce files from a public archive's own index")
+    p.add_argument("source", choices=["wayback", "commons"])
+    p.add_argument("what", help="wayback: a site or folder address; commons: a category name")
+    p.add_argument("--limit", type=int, default=1000)
+    p.add_argument("--dry-run", action="store_true", help="show what would be announced")
+    net(p)
+    p = sub.add_parser("node", help="run a node that serves others and keeps your links alive")
+    p.add_argument("--host", default="0.0.0.0")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.add_argument("--bootstrap", action="append", metavar="HOST:PORT")
+    p.add_argument(
+        "--check-budget",
+        type=parse_size,
+        default=0,
+        metavar="SIZE",
+        help="download up to this much a day to check links others added (default off)",
+    )
+    p.add_argument("--allow-private", action="store_true", help=argparse.SUPPRESS)
+
+    args = ap.parse_args(argv)
+    fn = {
+        "add": cmd_add,
+        "lookup": cmd_lookup,
+        "scan": cmd_scan,
+        "safe": cmd_safe,
+        "import": cmd_import,
+        "node": cmd_node,
+    }[args.cmd]
+    try:
+        asyncio.run(fn(args))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

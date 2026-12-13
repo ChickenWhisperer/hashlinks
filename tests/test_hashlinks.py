@@ -1,0 +1,724 @@
+import asyncio
+import base64
+import hashlib
+import http.server
+import json
+import os
+import struct
+import sys
+import threading
+import time
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import hashlinks as hl
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HASHLINKS_HOME", str(tmp_path / "home"))
+    return tmp_path
+
+
+@pytest.fixture
+def web(tmp_path):
+    root = tmp_path / "www"
+    root.mkdir()
+    (root / "file.bin").write_bytes(b"hello world " * 1000)
+    (root / "other.bin").write_bytes(b"something else")
+
+    class H(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, directory=str(root), **kw)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}", root
+    srv.shutdown()
+
+
+async def make_net(n, **kw):
+    nodes = []
+    for _ in range(n):
+        node = await hl.Node(host="127.0.0.1", port=0, allow_private=True, **kw).start()
+        nodes.append(node)
+    for node in nodes[1:]:
+        await node.bootstrap([("127.0.0.1", nodes[0].port)])
+    for node in nodes:  # let early nodes learn about later ones
+        await node.lookup_nodes(node.id)
+    return nodes
+
+
+async def stop_all(nodes):
+    for n in nodes:
+        await n.stop()
+
+
+H = hashlib.sha256(b"x").hexdigest()
+
+
+def test_distance_and_buckets():
+    a = "0" * 64
+    b = "0" * 63 + "1"
+    assert hl.distance(a, b) == 1
+    assert hl.bucket_index(a, b) == 0
+    assert hl.bucket_index(a, "8" + "0" * 63) == 255
+    assert hl.bucket_index(a, a) == -1
+
+
+def test_link_rules():
+    ok = hl.link_problem
+    assert ok("https://example.com/file.txt") is None
+    assert ok("magnet:?xt=urn:btih:abc") is None
+    assert ok("http://abcdefghijklmnop.onion/file") is None
+    assert ok("ftp://example.com/x") == "unsupported kind of link"
+    assert "user name" in ok("https://bob:pw@example.com/x")
+    assert "private" in ok("http://192.168.1.5/x")
+    assert "private" in ok("http://localhost/x")
+    assert ok("http://127.0.0.1/x", allow_private=True) is None
+    assert "access code" in ok("https://bucket.s3.amazonaws.com/f?X-Amz-Signature=abc")
+    assert "access code" in ok("https://example.com/dl?token=abc")
+    assert ok("https://example.com/dl?page=2") is None
+    assert ok("https://example.com/" + "a" * 3000) is not None
+    assert ok("https://example.com/a b") is not None
+
+
+def test_check_link(web):
+    base, root = web
+    data = (root / "file.bin").read_bytes()
+    h = hashlib.sha256(data).hexdigest()
+    assert hl.check_link(base + "/file.bin", h, len(data)).ok
+    r = hl.check_link(base + "/other.bin", h, len(data))
+    assert not r.ok and r.checked and "size differs" in r.reason
+    r = hl.check_link(base + "/other.bin", h)
+    assert not r.ok and r.reason == "content differs"
+    r = hl.check_link(base + "/missing", h, len(data))
+    assert not r.ok and "failed" in r.reason
+    # never downloaded
+    for url in ("http://abcdefghijklmnop.onion/file.bin", "magnet:?xt=urn:btih:abc", "ipfs://Qm"):
+        r = hl.check_link(url, h, len(data))
+        assert not r.checked and not r.ok
+
+
+def test_check_link_ignores_env_proxy(web, monkeypatch):
+    base, root = web
+    data = (root / "file.bin").read_bytes()
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")  # nothing listens here
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    assert hl.check_link(base + "/file.bin", hashlib.sha256(data).hexdigest(), len(data)).ok
+
+
+def test_announce_and_lookup_across_network():
+    async def go():
+        nodes = await make_net(30)
+        try:
+            key = hashlib.sha256(b"some file").hexdigest()
+            took = await nodes[3].announce(
+                key,
+                [{"url": "https://a.example/f", "checked": time.time(), "size": 9}, {"url": "magnet:?xt=urn:btih:abc"}],
+            )
+            assert took >= 10
+            links = await nodes[27].lookup(key)
+            urls = {lk["url"] for lk in links}
+            assert urls == {"https://a.example/f", "magnet:?xt=urn:btih:abc"}
+            checked = [lk for lk in links if lk["url"].startswith("https")][0]
+            assert checked["checked"] and checked["holders"] >= 3
+            assert await nodes[27].lookup(hashlib.sha256(b"nothing").hexdigest()) == []
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+def test_survives_nodes_leaving():
+    async def go():
+        nodes = await make_net(30)
+        try:
+            key = hashlib.sha256(b"durable").hexdigest()
+            await nodes[0].announce(key, [{"url": "https://a.example/d"}])
+            holders = [n for n in nodes if key in n.store]
+            for n in holders[: len(holders) // 2]:
+                await n.stop()
+            alive = [n for n in nodes if n not in holders[: len(holders) // 2] and n is not nodes[0]]
+            links = await alive[-1].lookup(key)
+            assert [lk["url"] for lk in links] == ["https://a.example/d"]
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+def test_client_only_node_is_not_added_and_stores_nothing():
+    async def go():
+        nodes = await make_net(8)
+        try:
+            client = hl.Node(allow_private=True)
+            assert await client.bootstrap([("127.0.0.1", nodes[0].port)])
+            key = hashlib.sha256(b"c").hexdigest()
+            await client.announce(key, [{"url": "https://a.example/c"}])
+            assert client.store == {}
+            assert all(client.id not in {c.id for c in n.table.all()} for n in nodes)
+            assert [lk["url"] for lk in await client.lookup(key)] == ["https://a.example/c"]
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+def test_expiry():
+    async def go():
+        node = await hl.Node(host="127.0.0.1", port=0, allow_private=True, ttl=1).start()
+        try:
+            key = hashlib.sha256(b"e").hexdigest()
+            assert node.accept(key, [{"url": "https://a.example/e"}])[0]
+            assert node.links_for(key)
+            await asyncio.sleep(1.2)
+            assert node.links_for(key) == []
+            await node.expire()
+            assert key not in node.store
+            # an old "seen" time is refused, a future one is clamped to now
+            assert not node.accept(key, [{"url": "https://a.example/e", "seen": time.time() - 100}])[0]
+            node.accept(key, [{"url": "https://a.example/e", "seen": time.time() + 10_000}])
+            assert node.store[key]["https://a.example/e"]["seen"] <= time.time()
+        finally:
+            await node.stop()
+
+    run(go())
+
+
+def test_store_validation_and_limits():
+    node = hl.Node(allow_private=False)
+    assert node.accept("nothex", [{"url": "https://a.example/x"}]) == (False, "bad key")
+    assert not node.accept(H, [])[0]
+    assert not node.accept(H, [{"url": "http://10.0.0.1/x"}])[0]
+    assert not node.accept(H, [{"url": "https://a.example/x?token=1"}])[0]
+    for i in range(3):
+        node.accept(H, [{"url": f"https://a.example/{j}"} for j in range(i * 40, i * 40 + 40)])
+    assert len(node.store[H]) == hl.MAX_LINKS_PER_HASH
+    assert node.handle({"type": "store", "key": H, "links": "x"}, "8.8.8.8")["ok"] is False
+    for _ in range(hl.STORES_PER_MINUTE):
+        node.handle({"type": "store", "key": H, "links": [{"url": "https://a.example/y"}]}, "9.9.9.9")
+    assert (
+        "slow down"
+        in node.handle({"type": "store", "key": H, "links": [{"url": "https://b.example/"}]}, "9.9.9.9")["error"]
+    )
+    assert node.handle({"type": "nope"}, "1.1.1.1") == {"error": "unknown message"}
+    assert node.handle("junk", "1.1.1.1") == {"error": "bad message"}
+
+
+def test_private_addresses_not_added_to_table():
+    node = hl.Node(allow_private=False)
+    node.handle({"type": "ping", "from": {"id": H, "port": 4747}}, "192.168.1.9")
+    assert len(node.table) == 0
+    node.handle({"type": "ping", "from": {"id": H, "port": 4747}}, "8.8.8.8")
+    assert len(node.table) == 1
+
+
+class FakeSocks:
+    """A tiny SOCKS5 proxy that counts connections, standing in for Tor."""
+
+    def __init__(self):
+        self.count = 0
+        self.bytes = 0
+
+    async def start(self):
+        self.server = await asyncio.start_server(self.handle, "127.0.0.1", 0)
+        self.port = self.server.sockets[0].getsockname()[1]
+        return self
+
+    async def handle(self, r, w):
+        self.count += 1
+        await r.readexactly(3)
+        w.write(b"\x05\x00")
+        await r.readexactly(4)
+        n = (await r.readexactly(1))[0]
+        host = (await r.readexactly(n)).decode()
+        port = struct.unpack(">H", await r.readexactly(2))[0]
+        ur, uw = await asyncio.open_connection(host, port)
+        w.write(b"\x05\x00\x00\x01" + bytes(4) + b"\x00\x00")
+
+        async def pipe(a, b):
+            try:
+                while True:
+                    d = await a.read(65536)
+                    if not d:
+                        break
+                    self.bytes += len(d)
+                    b.write(d)
+                    await b.drain()
+            except Exception:
+                pass
+            finally:
+                b.close()
+
+        await asyncio.gather(pipe(r, uw), pipe(ur, w))
+
+
+def test_tor_carries_only_small_messages(web):
+    base, root = web
+    data = (root / "file.bin").read_bytes()
+    h = hashlib.sha256(data).hexdigest()
+
+    async def go():
+        nodes = await make_net(10)
+        proxy = await FakeSocks().start()
+        try:
+            client = hl.Node(socks=("127.0.0.1", proxy.port), allow_private=True, timeout=10)
+            assert client.port is None
+            assert await client.bootstrap([("127.0.0.1", nodes[0].port)])
+            assert proxy.count > 0
+            await client.announce(h, [{"url": base + "/file.bin"}])
+            links = await client.lookup(h)
+            assert [lk["url"] for lk in links] == [base + "/file.bin"]
+            before_conn, before_bytes = proxy.count, proxy.bytes
+            res = await asyncio.get_running_loop().run_in_executor(
+                None, hl.check_link, base + "/file.bin", h, len(data)
+            )
+            assert res.ok
+            assert proxy.count == before_conn and proxy.bytes == before_bytes  # download went direct
+            assert proxy.bytes < 200_000
+            with pytest.raises(ValueError):
+                await hl.Node(socks=("127.0.0.1", 1), port=0).start()
+        finally:
+            proxy.server.close()
+            await stop_all(nodes)
+
+    run(go())
+
+
+def test_origin_urls_linux(tmp_path):
+    p = tmp_path / "f.txt"
+    p.write_text("x")
+    try:
+        os.setxattr(p, "user.xdg.origin.url", b"https://example.com/f.txt")
+    except (OSError, AttributeError):
+        pytest.skip("no user xattrs here")
+    assert hl.origin_urls(str(p)) == ["https://example.com/f.txt"]
+
+
+def test_safety_summary():
+    links = [
+        {"url": "https://a.example.com/x", "checked": 1},
+        {"url": "https://b.example.com/x", "checked": 1},
+        {"url": "https://other.org/x", "checked": 1},
+        {"url": "magnet:?xt=1", "checked": None},
+    ]
+    assert hl.safety_summary(links) == (3, 2)
+    assert hl.site_of("http://127.0.0.1:8000/x") == "127.0.0.1"
+    assert hl.site_of("https://upload.wikimedia.org/x") == "wikimedia.org"
+    assert hl.site_of("https://a.example.co.uk/x") != hl.site_of("https://b.other.co.uk/x")
+    assert hl.site_of("https://www.example.co.uk/x") == "example.co.uk"
+    assert hl.site_of("https://alice.github.io/x") != hl.site_of("https://bob.github.io/x")
+    assert hl.site_of("https://bucket.s3.amazonaws.com/x") == "bucket.s3.amazonaws.com"
+    assert hl.is_archive("https://web.archive.org/web/1id_/x")
+
+
+def test_cli_end_to_end(home, web, capsys):
+    base, root = web
+    f = root / "file.bin"
+
+    async def go():
+        nodes = await make_net(6)
+        try:
+            boot = f"127.0.0.1:{nodes[0].port}"
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(
+                None,
+                hl.main,
+                [
+                    "add",
+                    str(f),
+                    base + "/file.bin",
+                    base + "/other.bin",
+                    "http://abcdefghijklmnop.onion/f",
+                    "https://x.example/?token=1",
+                    "--bootstrap",
+                    boot,
+                    "--allow-private",
+                ],
+            )
+            out = capsys.readouterr().out
+            assert "checked " + base + "/file.bin: matches" in out
+            assert "left out " + base + "/other.bin" in out
+            assert "kept http://abcdefghijklmnop.onion/f unchecked" in out
+            assert "access code" in out
+            # the bootstrap is remembered
+            await loop.run_in_executor(None, hl.main, ["lookup", str(f), "--allow-private"])
+            out = capsys.readouterr().out
+            assert base + "/file.bin" in out and "onion" in out and "other.bin" not in out
+            assert "1 checked link(s) on 1 site(s)" in out
+            if hasattr(os, "setxattr"):  # Linux only
+                os.setxattr(f, "user.xdg.origin.url", (base + "/file.bin").encode())
+                await loop.run_in_executor(None, hl.main, ["scan", str(root), "--announce", "--allow-private"])
+                out = capsys.readouterr().out
+                assert "1 file(s) remember" in out and "Announced 1 checked link(s)" in out
+            db = hl.LocalDB()
+            assert {r[1] for r in db.mine()} == {base + "/file.bin", "http://abcdefghijklmnop.onion/f"}
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+def test_republish_drops_links_that_stopped_matching(home, web):
+    base, root = web
+    data = (root / "file.bin").read_bytes()
+    h = hashlib.sha256(data).hexdigest()
+
+    async def go():
+        nodes = await make_net(5)
+        try:
+            db = hl.LocalDB()
+            old = time.time() - hl.RECHECK_AFTER - 10
+            db.add_mine(h, base + "/file.bin", len(data), old, "matches")
+            db.add_mine(h, base + "/other.bin", len(data), old, "matches")
+            n = hl.Node(allow_private=True, db=db)
+            await n.bootstrap([("127.0.0.1", nodes[0].port)])
+            await n.republish_mine()
+            status = {r[1]: r[4] for r in db.mine()}
+            assert status[base + "/file.bin"] == "matches" and status[base + "/other.bin"] == "failed"
+            assert [lk["url"] for lk in await n.lookup(h)] == [base + "/file.bin"]
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+# ---------------------------------------------------------------- 0.2
+
+
+def test_hash_parsing_and_keys():
+    s1 = hashlib.sha1(b"").hexdigest()
+    s256 = hashlib.sha256(b"").hexdigest()
+    assert hl.parse_hash(s1) == ("sha1", s1)
+    assert hl.parse_hash("SHA256:" + s256.upper()) == ("sha256", s256)
+    assert hl.parse_hash("md5:abc") is None and hl.parse_hash("zz") is None
+    assert hl.dht_key("sha256", s256) == s256
+    k = hl.dht_key("sha1", s1)
+    assert hl.is_key(k) and k != s1
+    b32 = base64.b32encode(bytes.fromhex(s1)).decode()
+    assert hl.wayback_digest_to_hex(b32) == s1
+    assert hl.wayback_digest_to_hex("notbase32!") is None
+    assert hl.parse_size("5G") == 5 << 30 and hl.parse_size("100MB") == 100 << 20 and hl.parse_size("12") == 12
+
+
+def test_file_hashes(tmp_path):
+    p = tmp_path / "f"
+    p.write_bytes(b"abc" * 100000)
+    h, n = hl.file_hashes(str(p))
+    assert n == 300000
+    assert h["sha1"] == hashlib.sha1(b"abc" * 100000).hexdigest()
+    assert h["sha256"] == hashlib.sha256(b"abc" * 100000).hexdigest()
+
+
+def test_check_link_sha1_and_both(web):
+    base, root = web
+    data = (root / "file.bin").read_bytes()
+    s1, s256 = hashlib.sha1(data).hexdigest(), hashlib.sha256(data).hexdigest()
+    assert hl.check_link(base + "/file.bin", {"sha1": s1}, len(data)).ok
+    assert hl.check_link(base + "/file.bin", {"sha1": s1, "sha256": s256}).ok
+    r = hl.check_link(base + "/file.bin", {"sha1": s1, "sha256": "0" * 64})
+    assert not r.ok and r.gone
+    r = hl.check_link(base + "/nope", {"sha1": s1})
+    assert r.gone and "404" in r.reason
+
+
+def test_sha1_records_found_by_file_lookup():
+    async def go():
+        nodes = await make_net(12)
+        try:
+            data = b"archived thing"
+            s1, s256 = hashlib.sha1(data).hexdigest(), hashlib.sha256(data).hexdigest()
+            await nodes[1].announce("sha1:" + s1, [{"url": "https://web.archive.org/web/1id_/x", "via": "wayback"}])
+            await nodes[2].announce("sha256:" + s256, [{"url": "https://b.example/x"}])
+            links = await nodes[9].lookup_file({"sha256": s256, "sha1": s1})
+            by = {lk["url"]: lk for lk in links}
+            assert set(by) == {"https://web.archive.org/web/1id_/x", "https://b.example/x"}
+            assert by["https://web.archive.org/web/1id_/x"]["via"] == "wayback"
+            assert by["https://web.archive.org/web/1id_/x"]["hash"] == "sha1:" + s1
+            # a store whose hash label doesn't produce its key is refused
+            assert nodes[0].accept(hl.dht_key("sha1", s1), [{"url": "https://c.example/"}], "sha256:" + s256) == (
+                False,
+                "hash doesn't match key",
+            )
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+@pytest.fixture
+def web2(web):
+    """The same server under two names, so it counts as two separate sites."""
+    base, root = web
+    port = base.rsplit(":", 1)[1]
+    return base, f"http://localhost:{port}", root
+
+
+def test_safe_report(home, web2):
+    base, alt, root = web2
+    (root / "a.bin").write_bytes(b"A" * 5000)
+    (root / "b.bin").write_bytes(b"B" * 5000)
+    (root / "d.bin").write_bytes(b"not d")
+    mine = root.parent / "mine"
+    mine.mkdir()
+    for name, data in [
+        ("a.bin", b"A" * 5000),
+        ("b.bin", b"B" * 5000),
+        ("c.bin", b"C" * 5000),
+        ("d.bin", b"D" * 5000),
+        ("e.bin", b"E" * 5000),
+    ]:
+        (mine / name).write_bytes(data)
+
+    def label(name):
+        return "sha256:" + hashlib.sha256((mine / name).read_bytes()).hexdigest()
+
+    async def go():
+        nodes = await make_net(8)
+        try:
+            n0 = nodes[0]
+            await n0.announce(label("a.bin"), [{"url": base + "/a.bin"}, {"url": alt + "/a.bin"}])
+            await n0.announce(label("b.bin"), [{"url": base + "/b.bin"}])
+            await n0.announce(label("d.bin"), [{"url": base + "/d.bin"}])
+            await n0.announce(label("e.bin"), [{"url": "magnet:?xt=urn:btih:eee"}])
+            db = hl.LocalDB()
+            client = hl.Node(allow_private=True, db=db)
+            await client.bootstrap([("127.0.0.1", n0.port)])
+            files = sorted(str(p) for p in mine.iterdir())
+            lines = []
+            g = await hl.safe_report(client, db, files, min_sites=2, out=lines.append)
+
+            def names(grp):
+                return sorted(os.path.basename(e[0]) for e in g[grp])
+
+            assert names("safe") == ["a.bin"]
+            assert names("some") == ["b.bin", "e.bin"]
+            assert names("none") == ["c.bin", "d.bin"]
+            text = "\n".join(lines)
+            assert "Nothing was deleted" in text and "1 unchecked link(s)" in text
+            assert all(os.path.exists(f) for f in files)
+            # a second run trusts the recent checks and downloads nothing
+            lines.clear()
+            g = await hl.safe_report(client, db, files, min_sites=2, out=lines.append)
+            assert names("safe") == ["a.bin"] and "Downloaded 0 B" in lines[-1]
+            # with no download allowance and no earlier checks, nothing can be confirmed
+            db2 = hl.LocalDB(str(root.parent / "other.db"))
+            g = await hl.safe_report(client, db2, files, budget=0, out=lambda *_: None)
+            assert g["safe"] == [] and len(g["skipped"]) == 3
+            # unless you choose to count other people's checks
+            await n0.announce(
+                label("b.bin"),
+                [{"url": alt + "/b.bin", "checked": time.time()}, {"url": base + "/b.bin", "checked": time.time()}],
+            )
+            g = await hl.safe_report(client, db2, files, budget=0, trust_others=True, out=lambda *_: None)
+            assert sorted(os.path.basename(e[0]) for e in g["safe"]) == ["b.bin"]
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+class JSONServer:
+    def __init__(self, responses):
+        self.responses, self.requests = responses, []
+
+    def __enter__(self):
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                outer.requests.append(self.path)
+                body = json.dumps(outer.responses(self.path)).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/api"
+        return self
+
+    def __exit__(self, *a):
+        self.srv.shutdown()
+
+
+def test_wayback_records(monkeypatch):
+    data = b"a pdf"
+    d = base64.b32encode(hashlib.sha1(data).digest()).decode()
+    rows = [
+        ["timestamp", "original", "digest", "mimetype"],
+        ["20200101000000", "http://example.com/a.pdf", d, "application/pdf"],
+        ["20200101000000", "http://example.com/", "AAAA", "text/html"],
+        ["20200101000000", "http://example.com/page", d, "text/html"],
+    ]
+    with JSONServer(lambda path: rows) as s:
+        monkeypatch.setenv("HASHLINKS_WAYBACK_CDX", s.url)
+        recs = list(hl.wayback_records("example.com/", limit=10))
+        assert "matchType=prefix" in s.requests[0] and "collapse=digest" in s.requests[0]
+    assert recs == [
+        (
+            "sha1:" + hashlib.sha1(data).hexdigest(),
+            {"url": "https://web.archive.org/web/20200101000000id_/http://example.com/a.pdf", "via": "wayback"},
+        )
+    ]
+
+
+def test_commons_records_follow_continue(monkeypatch):
+    def page(i):
+        return {
+            "imageinfo": [
+                {
+                    "sha1": hashlib.sha1(str(i).encode()).hexdigest(),
+                    "url": f"https://upload.wikimedia.org/x/{i}.jpg",
+                    "size": i,
+                }
+            ]
+        }
+
+    def respond(path):
+        if "gcmcontinue" in path:
+            return {"query": {"pages": {"3": page(3)}}}
+        return {
+            "query": {"pages": {"1": page(1), "2": page(2)}},
+            "continue": {"gcmcontinue": "next", "continue": "-||"},
+        }
+
+    monkeypatch.setattr(hl.time, "sleep", lambda s: None)
+    with JSONServer(respond) as s:
+        monkeypatch.setenv("HASHLINKS_COMMONS_API", s.url)
+        recs = list(hl.commons_records("Some files", limit=10))
+        assert "Category%3ASome+files" in s.requests[0]
+    assert [r[1]["url"] for r in recs] == [f"https://upload.wikimedia.org/x/{i}.jpg" for i in (1, 2, 3)]
+    assert all(r[1]["via"] == "commons" and r[0].startswith("sha1:") for r in recs)
+    with JSONServer(respond) as s:
+        monkeypatch.setenv("HASHLINKS_COMMONS_API", s.url)
+        assert len(list(hl.commons_records("Some files", limit=2))) == 2
+
+
+def test_cli_import_then_lookup(home, monkeypatch, tmp_path, capsys):
+    data = b"a pdf that the archive holds"
+    f = tmp_path / "local.pdf"
+    f.write_bytes(data)
+    d = base64.b32encode(hashlib.sha1(data).digest()).decode()
+    rows = [
+        ["timestamp", "original", "digest", "mimetype"],
+        ["20210101000000", "http://example.com/local.pdf", d, "application/pdf"],
+    ]
+
+    async def go():
+        nodes = await make_net(6)
+        try:
+            boot = f"127.0.0.1:{nodes[0].port}"
+            loop = asyncio.get_running_loop()
+            with JSONServer(lambda p: rows) as s:
+                monkeypatch.setenv("HASHLINKS_WAYBACK_CDX", s.url)
+                await loop.run_in_executor(
+                    None, hl.main, ["import", "wayback", "example.com/", "--bootstrap", boot, "--allow-private"]
+                )
+            out = capsys.readouterr().out
+            assert "Announced 1 link(s) for 1 file(s)" in out
+            await loop.run_in_executor(None, hl.main, ["lookup", str(f), "--allow-private"])
+            out = capsys.readouterr().out
+            assert "web.archive.org/web/20210101000000id_/http://example.com/local.pdf" in out
+            assert "from wayback" in out
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+def test_volunteer_check(web):
+    base, root = web
+    data = (root / "file.bin").read_bytes()
+    s256 = hashlib.sha256(data).hexdigest()
+
+    async def go():
+        node = hl.Node(allow_private=True, check_budget=10 << 20)
+        node.accept(s256, [{"url": base + "/file.bin", "size": len(data)}])
+        url, res = await node.volunteer_check()
+        assert res.ok and node.store[s256][url]["checked"]
+        assert await node.volunteer_check() is None  # nothing left that needs a check
+        node.accept(s256, [{"url": base + "/other.bin", "size": len(data)}])
+        url, res = await node.volunteer_check()
+        assert url.endswith("other.bin") and res.gone and url not in node.store[s256]
+        # out of budget: nothing is downloaded
+        poor = hl.Node(allow_private=True, check_budget=10)
+        poor.accept(s256, [{"url": base + "/file.bin", "size": len(data)}])
+        assert await poor.volunteer_check() is None
+        # links with no known size, or that can't be downloaded, are never picked
+        n2 = hl.Node(allow_private=True, check_budget=10 << 20)
+        n2.accept(s256, [{"url": base + "/file.bin"}, {"url": "http://abcdefghijklmnop.onion/x", "size": 5}])
+        assert await n2.volunteer_check() is None
+
+    run(go())
+
+
+def test_unreachable_node_only_asks():
+    async def go():
+        a = await hl.Node(host="127.0.0.1", port=0, allow_private=True).start()
+        b = await hl.Node(host="127.0.0.1", port=0, allow_private=True).start()
+        c = await hl.Node(host="127.0.0.1", port=0, allow_private=True).start()
+        try:
+            await b.bootstrap([("127.0.0.1", a.port)])
+            assert b.reachable and b.serving
+            assert b.id in {x.id for x in a.table.all()}
+            # c's port stops answering, as if a router blocked it
+            c.server.close()
+            await c.server.wait_closed()
+            assert await c.bootstrap([("127.0.0.1", a.port)])
+            assert not c.reachable and not c.serving
+            await c.lookup_nodes(c.id)
+            assert c.id not in {x.id for x in a.table.all()}
+            assert c.id not in {x.id for x in b.table.all()}
+            # a node that reaches no one stays as it was
+            d = await hl.Node(host="127.0.0.1", port=0, allow_private=True).start()
+            assert not await d.bootstrap([("127.0.0.1", 1)])
+            assert d.reachable
+            await d.stop()
+        finally:
+            for n in (a, b):
+                await n.stop()
+
+    run(go())
+
+
+def test_cli_safe(home, web2, capsys, tmp_path):
+    base, alt, root = web2
+    mine = tmp_path / "keep"
+    mine.mkdir()
+    (mine / "file.bin").write_bytes((root / "file.bin").read_bytes())
+    (mine / "tiny").write_bytes(b"x")
+
+    async def go():
+        nodes = await make_net(5)
+        try:
+            boot = f"127.0.0.1:{nodes[0].port}"
+            label = "sha256:" + hashlib.sha256((root / "file.bin").read_bytes()).hexdigest()
+            await nodes[0].announce(label, [{"url": base + "/file.bin"}, {"url": alt + "/file.bin"}])
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(
+                None, hl.main, ["safe", str(mine), "--min-size", "1K", "--bootstrap", boot, "--allow-private"]
+            )
+            out = capsys.readouterr().out
+            assert "Checking 1 file(s)" in out
+            assert "Safe to delete (exact copies on 2+ sites): 1 file(s)" in out
+            assert (mine / "file.bin").exists()
+        finally:
+            await stop_all(nodes)
+
+    run(go())

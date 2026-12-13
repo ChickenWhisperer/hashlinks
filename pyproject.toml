@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hashlinks"
+version = "0.1.0"
+description = "Find out which of your files you can safely delete, because exact copies exist elsewhere"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "The hashlinks authors"}]
+keywords = ["hash", "dht", "kademlia", "backup", "archive", "deduplication", "preservation"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Archiving :: Backup",
+    "Topic :: System :: Networking",
+]
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/ChickenWhisperer/hashlinks"
+Issues = "https://github.com/ChickenWhisperer/hashlinks/issues"
+
+[project.scripts]
+hashlinks = "hashlinks:main"
+
+[tool.setuptools]
+py-modules = ["hashlinks"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

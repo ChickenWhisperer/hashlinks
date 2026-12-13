@@ -1,0 +1,17 @@
+# Keeps a hashlinks node running for your user.
+# Install:  cp hashlinks.service ~/.config/systemd/user/
+#           systemctl --user daemon-reload
+#           systemctl --user enable --now hashlinks
+# To keep it running while you're logged out:  loginctl enable-linger $USER
+[Unit]
+Description=hashlinks node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/hashlinks node --port 4747
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target
