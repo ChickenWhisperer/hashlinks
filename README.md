@@ -133,8 +133,6 @@ downloaded at all.
   under common shared endings like `co.uk` or `github.io`. It isn't the
   full Public Suffix List, so a few unusual endings will group separate
   owners together.
-- Linking isn't hosting, but talk to a lawyer before promoting a public
-  network, and pitch it for backups and preservation.
 
 ## Contributing
 
