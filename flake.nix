@@ -1,0 +1,35 @@
+{
+  description = "Find out which of your files you can safely delete, because exact copies exist elsewhere";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs = { self, nixpkgs }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+    in
+    {
+      packages = forAllSystems (pkgs: {
+        default = pkgs.python3Packages.buildPythonApplication {
+          pname = "hashlinks";
+          version = "0.1.0";
+          pyproject = true;
+          src = ./.;
+          build-system = [ pkgs.python3Packages.setuptools ];
+          # The tests run in CI; some need git and local sockets, which the build sandbox may not allow.
+          doCheck = false;
+          pythonImportsCheck = [ "hashlinks" ];
+          meta = {
+            description = "Find out which of your files you can safely delete, because exact copies exist elsewhere";
+            homepage = "https://github.com/ChickenWhisperer/hashlinks";
+            license = pkgs.lib.licenses.mit;
+            mainProgram = "hashlinks";
+          };
+        };
+      });
+
+      devShells = forAllSystems (pkgs: {
+        default = import ./shell.nix { inherit pkgs; };
+      });
+    };
+}

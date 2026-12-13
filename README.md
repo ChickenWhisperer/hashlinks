@@ -22,6 +22,7 @@ without touching the rest of your system:
 | Fedora | `sudo dnf install pipx` |
 | Arch | `sudo pacman -S python-pipx` |
 | Windows | `py -m pip install --user pipx` |
+| NixOS | `nix-shell -p pipx` |
 
 Then:
 
@@ -31,6 +32,9 @@ Then:
 
 On Windows, use `py -m pipx ensurepath`, and `hashlinks safe $HOME\Downloads`
 in PowerShell.
+
+With Nix flakes there's nothing to install:
+`nix run github:ChickenWhisperer/hashlinks -- safe ~/Downloads`.
 
 No pipx? Download `hashlinks.pyz` from the
 [latest release](https://github.com/ChickenWhisperer/hashlinks/releases/latest)
@@ -98,7 +102,8 @@ anyone can add their own (see PLUGINS.md).
     pipx install git+https://github.com/ChickenWhisperer/hashlinks   # the newest code
     pip install .                 # from a copy of this repository, in a virtualenv
     python3 -m hashlinks --help   # from a copy of this repository, nothing to install
-    nix-shell                     # on Nix: a shell with `hashlinks`, pytest and ruff
+    nix profile install github:ChickenWhisperer/hashlinks   # on Nix, with flakes
+    nix-shell                     # on Nix, in a copy of this repository: a shell with `hashlinks`, pytest and ruff
 
 ## Commands
 
