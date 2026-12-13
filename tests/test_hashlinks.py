@@ -26,6 +26,7 @@ def run(coro):
 @pytest.fixture(autouse=True)
 def no_published_nodes(monkeypatch):
     monkeypatch.setenv("HASHLINKS_NODES_URL", "http://127.0.0.1:9/nodes.txt")  # nothing listens there
+    monkeypatch.setenv("HASHLINKS_NODES_FILE", os.devnull)  # never join the real network in tests
 
 
 @pytest.fixture
@@ -1109,3 +1110,8 @@ def test_node_ignores_itself(home):
             await n.stop()
 
     run(go())
+
+
+def test_packaged_node_list_parses():
+    with open(os.path.join(os.path.dirname(hl.__file__), "nodes.txt"), encoding="utf-8") as f:
+        assert hl.parse_node_list(f.read()), "nodes.txt lists no node"

@@ -1236,9 +1236,11 @@ def parse_node_list(text, limit=50):
 def default_nodes(tor=False):
     """Nodes to join when none are known: the list that came with hashlinks, then the newest one on GitHub.
 
-    The newest list isn't fetched with --tor, because fetching it would go around Tor."""
+    The newest list isn't fetched with --tor, because fetching it would go around Tor.
+    HASHLINKS_NODES_FILE replaces the list that came with hashlinks, for a private network or tests."""
+    path = os.environ.get("HASHLINKS_NODES_FILE") or os.path.join(os.path.dirname(__file__), "nodes.txt")
     try:
-        with open(os.path.join(os.path.dirname(__file__), "nodes.txt"), encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             addrs = parse_node_list(f.read())
     except OSError:
         addrs = []
