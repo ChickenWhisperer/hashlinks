@@ -9,6 +9,8 @@ First public version.
 - `safe`: sorts a folder by which files have confirmed copies on other
   sites. Copies are confirmed by downloading them; nothing is deleted.
 - `lookup`, `add`, `scan`, `import` and `plugins`.
+- `contrib/oracle/retry-free-server.sh` keeps asking Oracle Cloud for an
+  Always Free server until one is free, for running a node.
 - Plugins that find links: scan plugins (`system-tags`, `firefox`,
   `chromium`, `git`), lookup plugins (`software-heritage`, off by default)
   and import plugins (`wayback`, `commons`). Others can be added as a file

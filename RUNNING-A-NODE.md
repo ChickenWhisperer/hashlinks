@@ -58,6 +58,36 @@ joins through it. A small rented server keeps your home address out of it.
    request. New copies of hashlinks read that list when they know no
    nodes yet, so nobody has to type `--bootstrap`.
 
+### When Oracle says "Out of capacity"
+
+Free servers are often all taken. `contrib/oracle/retry-free-server.sh`
+asks again every few minutes, trying every availability domain with the
+free Ampere shape and then the free AMD shape, until one launch works. It
+only asks for Always Free shapes. It also does steps 2 to 4 for you: it
+makes a network with ports 22 and 4747 open, reserves the address, and
+opens 4747 on the machine.
+
+1. **Get Oracle's command-line tool ready.** In `contrib/oracle`, run
+   `nix-shell`, then `oci setup config`. It asks for your user OCID and
+   tenancy OCID (both in the console: the profile menu at the top right,
+   then My profile, and Tenancy), and your region (for example
+   `us-phoenix-1`). Let it make a new API key.
+
+2. **Add that key to your account.** In the console, open My profile,
+   then API keys, then Add API key, and paste the contents of
+   `~/.oci/oci_api_key_public.pem`.
+
+3. **Start it and leave it running.** Still in the nix-shell:
+
+       systemd-inhibit --what=sleep ./retry-free-server.sh
+
+   `systemd-inhibit` keeps the computer from sleeping while it runs; a
+   locked screen is fine. `SSH_KEY=/path/to/key.pub` picks a key other
+   than `~/.ssh/id_ed25519.pub`. Ctrl-C stops it, and running it again
+   picks up where it left off.
+
+When it gets a server it prints the address. Carry on from step 5.
+
 Oracle may reclaim an Always Free machine that stays nearly idle for a
 week. A hashlinks node uses very little, so if that happens, upgrading the
 account to pay-as-you-go keeps the free resources free and stops it.
