@@ -72,9 +72,22 @@ link now and confirms it.
 the ones that match. Links that can't be checked by downloading (`.onion`,
 magnet, ipfs, ed2k) are announced but marked unchecked.
 
-`scan` lists files that remember where they were downloaded from (Linux
-`user.xdg.origin.url`, macOS "Where from", Windows Mark of the Web).
-`--announce` checks those addresses and announces the ones that still match.
+`scan` lists files that remember where they were downloaded from. It looks in
+three places:
+
+- the tag the system put on the file (Linux `user.xdg.origin.url`, set by
+  Chrome-based browsers and `wget`/`curl --xattr`; macOS "Where from";
+  Windows Mark of the Web);
+- the download history of Firefox and Chrome-based browsers (Chrome,
+  Chromium, Brave, Edge, Vivaldi). A moved file is still found if its name
+  and size are the same. Skip with `--no-history`;
+- git checkouts from GitHub, GitLab, Codeberg or Bitbucket: a file that's
+  unchanged since the upstream commit gets that host's raw address for it.
+  Local edits and unpushed commits are left out. Skip with `--no-git`.
+
+All of this is read on your computer; history databases are read from a
+temporary copy. Nothing is sent anywhere unless you add `--announce`, which
+downloads each address, and announces only the ones that still match.
 
 ### import
 

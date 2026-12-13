@@ -4,6 +4,8 @@ import hashlib
 import http.server
 import json
 import os
+import shutil
+import subprocess
 import struct
 import sys
 import threading
@@ -22,6 +24,7 @@ def run(coro):
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HASHLINKS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HOME", str(tmp_path / "userhome"))  # no real browser history in tests
     return tmp_path
 
 
@@ -360,7 +363,7 @@ def test_cli_end_to_end(home, web, capsys):
                 os.setxattr(f, "user.xdg.origin.url", (base + "/file.bin").encode())
                 await loop.run_in_executor(None, hl.main, ["scan", str(root), "--announce", "--allow-private"])
                 out = capsys.readouterr().out
-                assert "1 file(s) remember" in out and "Announced 1 checked link(s)" in out
+                assert "file(s) remember where" in out and "Announced 1 checked link(s)" in out
             db = hl.LocalDB()
             assert {r[1] for r in db.mine()} == {base + "/file.bin", "http://abcdefghijklmnop.onion/f"}
         finally:
@@ -722,3 +725,170 @@ def test_cli_safe(home, web2, capsys, tmp_path):
             await stop_all(nodes)
 
     run(go())
+
+
+# ---------------------------------------------------------------- browser download history
+
+
+def make_firefox(home, downloads):
+    prof = home / ".mozilla" / "firefox" / "abc.default-release"
+    prof.mkdir(parents=True)
+    import sqlite3
+
+    con = sqlite3.connect(prof / "places.sqlite")
+    con.executescript("""
+        CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url TEXT);
+        CREATE TABLE moz_anno_attributes (id INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE moz_annos (id INTEGER PRIMARY KEY, place_id INTEGER, anno_attribute_id INTEGER, content TEXT);
+        INSERT INTO moz_anno_attributes VALUES (1, 'downloads/destinationFileURI'), (2, 'downloads/metaData');
+    """)
+    for i, (url, path, size) in enumerate(downloads, 1):
+        con.execute("INSERT INTO moz_places VALUES (?, ?)", (i, url))
+        con.execute("INSERT INTO moz_annos VALUES (NULL, ?, 1, ?)", (i, "file://" + str(path).replace(" ", "%20")))
+        con.execute("INSERT INTO moz_annos VALUES (NULL, ?, 2, ?)", (i, json.dumps({"state": 1, "fileSize": size})))
+    con.commit()
+    con.close()
+
+
+def make_chrome(home, downloads):
+    prof = home / ".config" / "google-chrome" / "Default"
+    prof.mkdir(parents=True)
+    import sqlite3
+
+    con = sqlite3.connect(prof / "History")
+    con.executescript("""
+        CREATE TABLE downloads (id INTEGER PRIMARY KEY, target_path TEXT, total_bytes INTEGER);
+        CREATE TABLE downloads_url_chains (id INTEGER, chain_index INTEGER, url TEXT);
+    """)
+    for i, (urls, path, size) in enumerate(downloads, 1):
+        con.execute("INSERT INTO downloads VALUES (?, ?, ?)", (i, str(path), size))
+        for j, u in enumerate(urls):
+            con.execute("INSERT INTO downloads_url_chains VALUES (?, ?, ?)", (i, j, u))
+    con.commit()
+    con.close()
+
+
+def test_download_history_firefox_and_chrome(tmp_path):
+    home = tmp_path / "h"
+    dl = tmp_path / "Down loads"
+    dl.mkdir()
+    (dl / "a.pdf").write_bytes(b"aaaa")
+    (dl / "b.iso").write_bytes(b"bbbbbb")
+    make_firefox(home, [("https://example.com/a.pdf", dl / "a.pdf", 4)])
+    make_chrome(home, [(["https://example.org/get?id=1", "https://cdn.example.org/b.iso"], dl / "b.iso", 6)])
+    entries, counts = hl.download_history(str(home))
+    assert counts == {"firefox": 1, "chromium": 1}
+    by = {os.path.basename(e["path"]): e for e in entries}
+    assert by["a.pdf"]["url"] == "https://example.com/a.pdf" and by["a.pdf"]["size"] == 4
+    assert by["a.pdf"]["path"] == str(dl / "a.pdf")
+    assert by["b.iso"]["url"] == "https://cdn.example.org/b.iso"  # the last address in the redirect chain
+
+    idx = hl.HistoryIndex(entries)
+    assert idx.urls_for(str(dl / "a.pdf")) == ["https://example.com/a.pdf"]
+    moved = tmp_path / "elsewhere"
+    moved.mkdir()
+    (moved / "b.iso").write_bytes(b"bbbbbb")
+    assert idx.urls_for(str(moved / "b.iso")) == ["https://cdn.example.org/b.iso"]  # same name and size
+    (moved / "a.pdf").write_bytes(b"different size")
+    assert idx.urls_for(str(moved / "a.pdf")) == []
+
+
+def test_download_history_skips_unreadable(tmp_path):
+    home = tmp_path / "h"
+    prof = home / ".mozilla" / "firefox" / "x"
+    prof.mkdir(parents=True)
+    (prof / "places.sqlite").write_bytes(b"not a database")
+    assert hl.download_history(str(home)) == ([], {})
+
+
+def test_cli_scan_uses_history_and_explains_nothing(home, web, capsys, tmp_path):
+    base, root = web
+    userhome = tmp_path / "userhome"
+    folder = tmp_path / "dl"
+    folder.mkdir()
+    f = folder / "file.bin"
+    f.write_bytes((root / "file.bin").read_bytes())
+
+    hl.main(["scan", str(folder)])
+    out = capsys.readouterr().out
+    assert "0 of 1 file(s) remember" in out and "hashlinks add FILE URL" in out
+
+    make_firefox(userhome, [(base + "/file.bin", f, f.stat().st_size)])
+
+    async def go():
+        nodes = await make_net(4)
+        try:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, hl.main, ["scan", str(folder)])
+            out = capsys.readouterr().out
+            assert "Read download history: 1 from Firefox-based browsers" in out
+            assert "1 of 1 file(s) remember" in out and base + "/file.bin" in out and "--announce" in out
+            boot = f"127.0.0.1:{nodes[0].port}"
+            args = ["scan", str(folder), "--announce", "--bootstrap", boot, "--allow-private"]
+            await loop.run_in_executor(None, hl.main, args)
+            out = capsys.readouterr().out
+            assert "Announced 1 checked link(s)" in out
+            await loop.run_in_executor(None, hl.main, ["scan", str(folder), "--no-history"])
+            assert "0 of 1" in capsys.readouterr().out
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+# ---------------------------------------------------------------- git checkouts
+
+
+def test_parse_remote():
+    assert hl.parse_remote("https://github.com/o/r.git") == ("github.com", "o/r")
+    assert hl.parse_remote("git@github.com:o/r.git\n") == ("github.com", "o/r")
+    assert hl.parse_remote("ssh://git@GitLab.com/group/sub/r") == ("gitlab.com", "group/sub/r")
+    assert hl.parse_remote("https://example.com/o/r.git") is None
+    assert hl.parse_remote("https://github.com/o") is None
+    assert hl.parse_remote("https://github.com/o/../r") is None
+    assert hl.parse_remote("C:\\repos\\r") is None
+    assert hl.parse_remote("/srv/git/r.git") is None
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="git not installed")
+def test_git_index(tmp_path):
+
+    repo = tmp_path / "repo"
+    (repo / "sub dir").mkdir(parents=True)
+    (repo / "same.txt").write_text("same")
+    (repo / "sub dir" / "a b.bin").write_bytes(b"x")
+    (repo / "edited.txt").write_text("v1")
+
+    def git(*a):
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@t",
+        }
+        return subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, env=env).stdout
+
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-qm", "one")
+    commit = git("rev-parse", "HEAD").decode().strip()
+    git("remote", "add", "origin", "git@github.com:someone/thing.git")
+    git("update-ref", "refs/remotes/origin/HEAD", commit)
+    (repo / "edited.txt").write_text("v2")
+    (repo / "new.txt").write_text("not committed")
+
+    idx = hl.GitIndex()
+    base = f"https://raw.githubusercontent.com/someone/thing/{commit}/"
+    assert idx.urls_for(str(repo / "same.txt")) == [base + "same.txt"]
+    assert idx.urls_for(str(repo / "sub dir" / "a b.bin")) == [base + "sub%20dir/a%20b.bin"]
+    assert idx.urls_for(str(repo / "edited.txt")) == []
+    assert idx.urls_for(str(repo / "new.txt")) == []
+    outside = tmp_path / "loose.txt"
+    outside.write_text("x")
+    assert idx.urls_for(str(outside)) == []
+
+    git("commit", "-qam", "two")  # unpushed: origin still points at the first commit
+    idx = hl.GitIndex()
+    assert idx.urls_for(str(repo / "edited.txt")) == []
+    assert idx.urls_for(str(repo / "same.txt")) == [base + "same.txt"]

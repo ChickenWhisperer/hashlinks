@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import base64
 import hashlib
+import glob
 import ipaddress
 import json
 import os
@@ -26,10 +27,12 @@ import plistlib
 import random
 import re
 import secrets
+import shutil
 import sqlite3
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -344,6 +347,242 @@ def origin_urls(path):
             seen.add(u)
             out.append(u)
     return out
+
+
+# Where browsers keep download history, relative to the home folder (Linux, Flatpak, Snap, macOS).
+FIREFOX_ROOTS = [
+    ".mozilla/firefox",
+    ".librewolf",
+    ".floorp",
+    ".waterfox",
+    ".var/app/org.mozilla.firefox/.mozilla/firefox",
+    ".var/app/io.gitlab.librewolf-community/.librewolf",
+    "snap/firefox/common/.mozilla/firefox",
+    "Library/Application Support/Firefox/Profiles",
+    "Library/Application Support/librewolf/Profiles",
+]
+CHROMIUM_ROOTS = [
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/BraveSoftware/Brave-Browser",
+    ".config/microsoft-edge",
+    ".config/vivaldi",
+    ".var/app/com.google.Chrome/config/google-chrome",
+    ".var/app/org.chromium.Chromium/config/chromium",
+    ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser",
+    ".var/app/com.microsoft.Edge/config/microsoft-edge",
+    "snap/chromium/common/chromium",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware/Brave-Browser",
+    "Library/Application Support/Microsoft Edge",
+]
+
+
+def history_databases(home=None):
+    """(kind, path) for every browser profile's history found on this computer."""
+    home = home or os.path.expanduser("~")
+    found = []
+    roots = [("firefox", os.path.join(home, r)) for r in FIREFOX_ROOTS]
+    roots += [("chromium", os.path.join(home, r)) for r in CHROMIUM_ROOTS]
+    if home == os.path.expanduser("~") and os.name == "nt":
+        appdata, local = os.environ.get("APPDATA", ""), os.environ.get("LOCALAPPDATA", "")
+        roots.append(("firefox", os.path.join(appdata, "Mozilla", "Firefox", "Profiles")))
+        for sub in (("Google", "Chrome"), ("Chromium",), ("BraveSoftware", "Brave-Browser"), ("Microsoft", "Edge")):
+            roots.append(("chromium", os.path.join(local, *sub, "User Data")))
+    for kind, root in roots:
+        name = "places.sqlite" if kind == "firefox" else "History"
+        for path in sorted(glob.glob(os.path.join(glob.escape(root), "*", name))):
+            found.append((kind, path))
+    return found
+
+
+def _read_copy(path, query):
+    """Run a query on a copy of a browser database, so a running browser's lock doesn't matter."""
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = os.path.join(tmp, "db")
+        shutil.copyfile(path, dst)
+        if os.path.exists(path + "-wal"):
+            shutil.copyfile(path + "-wal", dst + "-wal")
+        con = sqlite3.connect(dst)
+        try:
+            return con.execute(query).fetchall()
+        finally:
+            con.close()
+
+
+def _file_uri_to_path(uri):
+    p = urllib.parse.urlsplit(uri)
+    if p.scheme != "file":
+        return None
+    return urllib.request.url2pathname(p.path)
+
+
+FIREFOX_DOWNLOADS = """
+    SELECT p.url, a.content,
+           (SELECT m.content FROM moz_annos m JOIN moz_anno_attributes mn ON mn.id = m.anno_attribute_id
+             WHERE m.place_id = p.id AND mn.name = 'downloads/metaData')
+      FROM moz_annos a
+      JOIN moz_anno_attributes n ON n.id = a.anno_attribute_id
+      JOIN moz_places p ON p.id = a.place_id
+     WHERE n.name = 'downloads/destinationFileURI'
+"""
+CHROMIUM_DOWNLOADS = """
+    SELECT d.target_path, d.total_bytes,
+           (SELECT u.url FROM downloads_url_chains u WHERE u.id = d.id ORDER BY u.chain_index DESC LIMIT 1)
+      FROM downloads d
+"""
+
+
+def download_history(home=None):
+    """Downloads that browsers remember: a list of {"path", "size", "url"}, and a count per browser kind.
+
+    Read from copies of the browsers' own history files. Nothing leaves the computer."""
+    entries, counts = [], {}
+    for kind, db in history_databases(home):
+        try:
+            if kind == "firefox":
+                for url, dest, meta in _read_copy(db, FIREFOX_DOWNLOADS):
+                    size = None
+                    try:
+                        size = json.loads(meta).get("fileSize") if meta else None
+                    except (ValueError, AttributeError):
+                        pass
+                    path = _file_uri_to_path(dest or "")
+                    if url and path:
+                        entries.append({"path": path, "size": size if isinstance(size, int) else None, "url": url})
+                        counts[kind] = counts.get(kind, 0) + 1
+            else:
+                for path, size, url in _read_copy(db, CHROMIUM_DOWNLOADS):
+                    if url and path:
+                        entries.append(
+                            {"path": path, "size": size if isinstance(size, int) and size > 0 else None, "url": url}
+                        )
+                        counts[kind] = counts.get(kind, 0) + 1
+        except (OSError, sqlite3.Error):
+            continue  # a profile we can't read is skipped
+    return entries, counts
+
+
+class HistoryIndex:
+    """Find a file's download address by its current path, or by name and size if it was moved."""
+
+    def __init__(self, entries):
+        self.by_path, self.by_name_size = {}, {}
+        for e in entries:
+            self.by_path.setdefault(os.path.realpath(e["path"]), []).append(e["url"])
+            if e["size"] is not None:
+                key = (os.path.basename(e["path"]), e["size"])
+                self.by_name_size.setdefault(key, []).append(e["url"])
+
+    def urls_for(self, path):
+        urls = self.by_path.get(os.path.realpath(path))
+        if urls:
+            return urls
+        try:
+            return self.by_name_size.get((os.path.basename(path), os.path.getsize(path)), [])
+        except OSError:
+            return []
+
+
+# Where a public git host serves one file of one commit, unchanged.
+GIT_RAW = {
+    "github.com": "https://raw.githubusercontent.com/{repo}/{commit}/{path}",
+    "gitlab.com": "https://gitlab.com/{repo}/-/raw/{commit}/{path}",
+    "codeberg.org": "https://codeberg.org/{repo}/raw/commit/{commit}/{path}",
+    "bitbucket.org": "https://bitbucket.org/{repo}/raw/{commit}/{path}",
+}
+
+
+def parse_remote(url):
+    """(host, "owner/repo") for a git remote on a host in GIT_RAW, else None."""
+    url = url.strip()
+    m = re.match(r"^(?:[\w.+-]+@)?([\w.-]+):(.+)$", url)
+    if m and "://" not in url:  # scp-like: git@github.com:owner/repo.git
+        host, path = m.group(1), m.group(2)
+    else:
+        u = urllib.parse.urlsplit(url)
+        if u.scheme not in ("https", "http", "ssh", "git"):
+            return None
+        host, path = u.hostname or "", u.path
+    path = path.strip("/").removesuffix(".git")
+    parts = path.split("/")
+    if host.lower() not in GIT_RAW or len(parts) < 2 or any(x in ("", ".", "..") for x in parts):
+        return None
+    return host.lower(), path
+
+
+class GitIndex:
+    """Download addresses for files in git checkouts that match a commit already on a public host.
+
+    Only files identical to the upstream commit are listed; local edits and unpushed commits are left out.
+    """
+
+    def __init__(self):
+        self.git = shutil.which("git")
+        self.roots = {}  # folder -> repo root, or None
+        self.repos = {}  # repo root -> {file path: url}
+
+    def _run(self, root, *args):
+        cmd = [self.git, "-c", "core.fsmonitor=false", "-c", "core.quotepath=off", "-C", root, *args]
+        return subprocess.run(cmd, capture_output=True, timeout=120, check=True).stdout
+
+    def _root(self, folder):
+        seen = []
+        while folder not in self.roots:
+            seen.append(folder)
+            if os.path.exists(os.path.join(folder, ".git")):
+                self.roots[folder] = folder
+                break
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                self.roots[folder] = None
+                break
+            folder = parent
+        root = self.roots[folder]
+        for f in seen:
+            self.roots[f] = root
+        return root
+
+    def _load(self, root):
+        out = {}
+        try:
+            parsed = parse_remote(self._run(root, "config", "--get", "remote.origin.url").decode())
+            if not parsed:
+                return out
+            commit = None
+            for ref in ("@{upstream}", "refs/remotes/origin/HEAD"):
+                try:
+                    commit = self._run(root, "rev-parse", "--verify", "-q", ref + "^{commit}").decode().strip()
+                    break
+                except subprocess.CalledProcessError:
+                    continue
+            if not commit:
+                return out
+            files = self._run(root, "ls-tree", "-r", "-z", "--name-only", commit).split(b"\0")
+            changed = set(self._run(root, "diff", "--no-ext-diff", "--name-only", "-z", commit).split(b"\0"))
+            template = GIT_RAW[parsed[0]]
+            for f in files:
+                if not f or f in changed:
+                    continue
+                rel = os.fsdecode(f)
+                key = os.path.normcase(os.path.join(root, *rel.split("/")))
+                out[key] = template.format(repo=parsed[1], commit=commit, path=urllib.parse.quote(rel))
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            pass
+        return out
+
+    def urls_for(self, path):
+        if not self.git:
+            return []
+        path = os.path.realpath(path)
+        root = self._root(os.path.dirname(path))
+        if root is None:
+            return []
+        if root not in self.repos:
+            self.repos[root] = self._load(root)
+        url = self.repos[root].get(os.path.normcase(path))
+        return [url] if url else []
 
 
 def walk_files(folder, min_size=0):
@@ -1173,13 +1412,43 @@ async def cmd_lookup(args):
         print(f"  {n} checked link(s) on {sites} site(s)")
 
 
+SCAN_EMPTY_HINT = """\
+Files can remember where they came from in three ways:
+  - Chrome-based browsers on Linux tag each download (Firefox doesn't).
+    `wget --xattr` and `curl --xattr` tag files too.
+  - Firefox, Chrome, Brave, Edge and others keep a download history,
+    which this command reads (it found none of these files in it).
+  - Files in a git checkout from GitHub, GitLab, Codeberg or Bitbucket,
+    unchanged since a commit that's on the host.
+You can still add links yourself: hashlinks add FILE URL"""
+
+
 async def cmd_scan(args):
     db = LocalDB()
-    found = [(p, urls) for p in walk_files(args.folder) for urls in [origin_urls(p)] if urls]
-    print(f"{len(found)} file(s) remember where they were downloaded from.")
+    history, counts = ([], {}) if args.no_history else download_history()
+    if counts:
+        names = {"firefox": "Firefox-based", "chromium": "Chrome-based"}
+        print("Read download history: " + ", ".join(f"{n} from {names[k]} browsers" for k, n in counts.items()))
+    index = HistoryIndex(history)
+    gitindex = None if args.no_git else GitIndex()
+    found, scanned, from_git = [], 0, 0
+    for p in walk_files(args.folder):
+        scanned += 1
+        git_urls = gitindex.urls_for(p) if gitindex else []
+        urls = list(dict.fromkeys(origin_urls(p) + index.urls_for(p) + git_urls))
+        if urls:
+            found.append((p, urls))
+            from_git += bool(git_urls)
+    print(f"{len(found)} of {scanned} file(s) remember where they were downloaded from.")
+    if from_git:
+        print(f"{from_git} of those are in git checkouts and can be fetched from the git host.")
     for p, urls in found:
         print(f"{p}\n  " + "\n  ".join(urls))
-    if not args.announce or not found:
+    if not found:
+        print(SCAN_EMPTY_HINT)
+        return
+    if not args.announce:
+        print("Add --announce to check these addresses and share the ones that still match.")
         return
     node = await client_node(args, db)
     total = 0
@@ -1392,6 +1661,8 @@ def main(argv=None):
     p = sub.add_parser("scan", help="list files that remember where they were downloaded from")
     p.add_argument("folder")
     p.add_argument("--announce", action="store_true", help="check those addresses and announce the ones that match")
+    p.add_argument("--no-history", action="store_true", help="don't read browsers' download history")
+    p.add_argument("--no-git", action="store_true", help="don't look at git checkouts")
     net(p)
     p = sub.add_parser("safe", help="sort a folder by which files have confirmed copies elsewhere")
     p.add_argument("folder")
