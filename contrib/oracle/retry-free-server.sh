@@ -201,7 +201,7 @@ finish() {
   if [ -z "$addr" ] || [ "$addr" = null ]; then
     addr=$(oci network public-ip create --compartment-id "$COMPARTMENT" --lifetime RESERVED \
              --private-ip-id "$pip" --display-name "$NAME-ip" \
-             --query 'data."ip-address"' --raw-output) \
+             --query 'data."ip-address"' --raw-output 2>/dev/null) \
       || true
   fi
   if [ -z "$addr" ] || [ "$addr" = null ]; then
