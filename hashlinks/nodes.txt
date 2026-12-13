@@ -6,3 +6,4 @@
 # in a pull request. Everyone who uses hashlinks will see it.
 
 144.24.37.220:4747    # Oracle Cloud, Phoenix
+129.146.240.142:4747  # Oracle Cloud, Phoenix
