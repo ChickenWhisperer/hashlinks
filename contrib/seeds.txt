@@ -1,0 +1,12 @@
+# Checksum lists that hashlinks-seed imports, one address per line.
+# Each list names files in its own folder with their SHA-256 or SHA-1, so
+# importing it puts those files on the network without downloading them.
+# Try a new line first:  hashlinks import checksums ADDRESS --dry-run
+https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/SHA256SUMS
+https://cdimage.debian.org/debian-cd/current/amd64/iso-dvd/SHA256SUMS
+https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid/SHA256SUMS
+https://releases.ubuntu.com/24.04/SHA256SUMS
+https://releases.ubuntu.com/22.04/SHA256SUMS
+https://geo.mirror.pkgbuild.com/iso/latest/sha256sums.txt
+https://downloads.openwrt.org/releases/24.10.2/targets/x86/64/sha256sums
+https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc

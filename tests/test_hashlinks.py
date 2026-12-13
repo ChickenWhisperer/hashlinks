@@ -920,6 +920,7 @@ def test_builtin_plugins_load():
         "software-heritage": "lookup",
         "wayback": "import",
         "commons": "import",
+        "checksums": "import",
     }
     scans = [p.name for p in hl.chosen_plugins(plugins, "scan")]
     assert scans == ["system-tags", "firefox", "chromium", "git"]
@@ -1324,6 +1325,8 @@ def test_free_then_restore(home, web2, capsys, tmp_path, monkeypatch):
             assert not a.exists() and (mine / "c.bin").exists()
             note = json.loads((mine / "sub" / "a.bin.hashlinks").read_text())
             assert note["sha256"] == label[7:] and len(note["links"]) == 2 and "hashlinks restore" in note["note"]
+            # a running node keeps these links shared, and watches them
+            assert sorted(st for h, _u, _s, _c, st in hl.LocalDB().mine() if h == label) == ["freed", "freed"]
 
             await cli("restore", str(mine), "--list")
             assert "1 freed file(s), 4.9 KB" in capsys.readouterr().out
@@ -1355,3 +1358,70 @@ def test_restore_keeps_the_note_when_nothing_works(home, web, capsys, tmp_path):
     out = capsys.readouterr().out
     assert "size differs" in out and "the note stays" in out
     assert (tmp_path / "x.bin.hashlinks").exists() and not f.exists()
+
+
+def test_checksum_lists():
+    from hashlinks.plugins import checksums
+
+    a, b, c = "a" * 64, "b" * 64, "c" * 40
+    text = "\n".join(
+        [
+            "-----BEGIN PGP SIGNED MESSAGE-----",
+            "Hash: SHA256",
+            f"{a} *debian-13.iso",
+            f"{b}  sub/dir/tool.zip",
+            f"SHA256 (Fedora-43.iso) = {'d' * 64}",
+            f"SHA1 (old.img) = {c}",
+            f"SHA256 (wrong-length.iso) = {c}",
+            f"{'e' * 64}  ../../etc/passwd",
+            f"{'f' * 64}  https://elsewhere.example/x.iso",
+            f"{'1' * 64}  gone.iso",
+            "not a checksum line",
+        ]
+    )
+    sizes = {"gone.iso": (None, True), "debian-13.iso": (123, False)}
+
+    def head(url):
+        return sizes.get(url.rsplit("/", 1)[1], (None, False))
+
+    got = list(
+        checksums.checksum_records("https://cdimage.example.org/release/SHA256SUMS", fetch=lambda u: text, head=head)
+    )
+    base = "https://cdimage.example.org/release/"
+    assert got == [
+        (f"sha256:{a}", {"url": base + "debian-13.iso", "size": 123, "via": "checksums"}),
+        (f"sha256:{b}", {"url": base + "sub/dir/tool.zip", "size": None, "via": "checksums"}),
+        (f"sha256:{'d' * 64}", {"url": base + "Fedora-43.iso", "size": None, "via": "checksums"}),
+        (f"sha1:{c}", {"url": base + "old.img", "size": None, "via": "checksums"}),
+    ]
+
+
+def test_node_keeps_what_it_holds_across_restarts(home, tmp_path):
+    path = str(tmp_path / "held.json")
+
+    async def go():
+        a = await hl.Node(host="127.0.0.1", port=0, allow_private=True, held_path=path).start()
+        label = "sha256:" + "ab" * 32
+        key = hl.dht_key("sha256", "ab" * 32)
+        ok, _ = a.accept(key, [{"url": "https://example.com/f.bin", "size": 5}], label)
+        old = "sha1:" + "cd" * 20
+        a.accept(hl.dht_key("sha1", "cd" * 20), [{"url": "https://example.com/old.bin"}], old)
+        a.store[hl.dht_key("sha1", "cd" * 20)]["https://example.com/old.bin"]["seen"] -= hl.TTL + 60
+        assert ok
+        await a.stop()
+        b = await hl.Node(host="127.0.0.1", port=0, allow_private=True, held_path=path).start()
+        assert b.load_held() == 1  # the expired record stays gone
+        assert list(b.store[key]) == ["https://example.com/f.bin"] and b.kinds[key] == label
+        await b.stop()
+
+    run(go())
+    assert hl.TTL == 30 * 24 * 3600
+
+
+def test_still_there(web):
+    base, root = web
+    size = (root / "file.bin").stat().st_size
+    assert hl.still_there(base + "/file.bin", size) == (False, "still there")
+    gone, why = hl.still_there(base + "/file.bin", size + 1)
+    assert gone and "size differs" in why
+    assert hl.still_there(base + "/nope.bin", 5) == (True, "HTTP 404")

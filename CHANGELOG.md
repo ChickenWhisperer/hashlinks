@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0 (2026-12-13)
+
+- Links now last 30 days after they were last announced, up from one day.
+  Nodes that check links still drop the ones that stop matching sooner.
+- A node remembers what it holds across restarts (`held.json`).
+- `free` hands the links of the files it deleted to your node, which keeps
+  announcing them every day and checks once a week that each one is still
+  there. If one stops working, the node says so, and `restore --list`
+  counts it.
+- `import checksums ADDRESS` reads a `SHA256SUMS`-style list that a project
+  publishes beside its downloads and announces each file in it.
+  `contrib/seeds.txt`, `contrib/seed.sh` and a systemd timer seed a node
+  with Linux install images and other well-known files.
+
 ## 0.2.0 (2026-12-13)
 
 - `free FOLDER`: deletes the files `safe` calls safe to delete, after

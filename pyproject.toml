@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hashlinks"
-version = "0.2.0"
+version = "0.3.0"
 description = "Find out which of your files you can safely delete, because exact copies exist elsewhere"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -4,7 +4,8 @@
 Every copy of hashlinks joins one network. Each record says "the file with
 this hash can be downloaded at these links". Nobody runs a server and nobody
 hosts a list: records live on the few nodes whose ids are closest to the
-file's hash (Kademlia), and they fade unless someone announces them again.
+file's hash (Kademlia), and they fade 30 days after the last time someone
+announced them.
 
 The network only ever suggests links. Before hashlinks calls a file safe to
 delete, your own computer downloads the copies and confirms they match.
@@ -43,16 +44,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 K = 20  # nodes that hold each record, and bucket size
 ALPHA = 3  # parallel queries during a lookup
 ID_BITS = 256
-TTL = 24 * 3600  # a link fades this long after its last announce
-REPUBLISH_EVERY = 12 * 3600  # how often a node re-announces its own links
+TTL = 30 * 24 * 3600  # a link fades this long after its last announce
+REPUBLISH_EVERY = 24 * 3600  # how often a node re-announces its own links
 REPLICATE_EVERY = 3600  # how often a node copies what it holds to the closest nodes
 VOLUNTEER_EVERY = 600  # how often a node with a check budget checks one link
 RECHECK_AFTER = 7 * 24 * 3600
+SAVE_EVERY = 600  # how often a serving node writes what it holds to disk
 MAX_LINKS_PER_HASH = 64
 MAX_URL_LEN = 2048
 MAX_MSG = 64 * 1024  # every message is small; nothing large crosses the network
@@ -250,6 +252,29 @@ class CheckResult:
 
     def __repr__(self):
         return f"CheckResult({self.ok}, {self.reason!r}, checked={self.checked}, gone={self.gone})"
+
+
+def still_there(url, size, timeout=30):
+    """(gone, reason): a light check that a site still serves a file of this size, without downloading it."""
+    if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https") or is_onion(url):
+        return False, "can't check this kind of link"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-0"})
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            total = None
+            rng = resp.headers.get("Content-Range") or ""
+            if rng.startswith("bytes ") and "/" in rng and rng.rsplit("/", 1)[1].isdigit():
+                total = int(rng.rsplit("/", 1)[1])
+            elif resp.status == 200 and (resp.headers.get("Content-Length") or "").isdigit():
+                total = int(resp.headers["Content-Length"])
+            if total is not None and size is not None and total != size:
+                return True, f"size differs ({total} bytes, expected {size})"
+            return False, "still there"
+    except urllib.error.HTTPError as e:
+        return e.code in (404, 410), f"HTTP {e.code}"
+    except Exception as e:
+        return False, f"couldn't reach it: {e}"
 
 
 WEB_PAGE = "it leads to a web page, not the file; give the address the page's download button uses"
@@ -462,7 +487,7 @@ class DownloadHistoryPlugin(ScanPlugin):
         return None
 
 
-BUILTIN_PLUGINS = ["system_tags", "firefox", "chromium", "git", "software_heritage", "wayback", "commons"]
+BUILTIN_PLUGINS = ["system_tags", "firefox", "chromium", "git", "software_heritage", "wayback", "commons", "checksums"]
 ENTRY_POINT_GROUP = "hashlinks.plugins"
 
 
@@ -743,6 +768,7 @@ class Node:
         db=None,
         ttl=TTL,
         check_budget=0,
+        held_path=None,
     ):
         self.id = node_id or secrets.token_hex(32)
         self.host = host
@@ -761,6 +787,7 @@ class Node:
         self.server = None
         self._rate = {}
         self._tasks = []
+        self.held_path = held_path  # where a serving node keeps what it holds between restarts
 
     # ---- serving
 
@@ -782,6 +809,8 @@ class Node:
             asyncio.ensure_future(self._loop(self.replicate, REPLICATE_EVERY)),
             asyncio.ensure_future(self._loop(self.republish_mine, REPUBLISH_EVERY, first=0)),
         ]
+        if self.held_path:
+            self._tasks.append(asyncio.ensure_future(self._loop(self.save_held, SAVE_EVERY)))
         if self.check_budget > 0:
             self._tasks.append(asyncio.ensure_future(self._loop(self.volunteer_check, VOLUNTEER_EVERY)))
 
@@ -794,9 +823,42 @@ class Node:
                 print(f"background job failed: {e}", file=sys.stderr)
             await asyncio.sleep(every)
 
+    async def save_held(self):
+        """Write what this node holds to disk, so a restart doesn't lose it."""
+        if not self.held_path:
+            return
+        out = []
+        for key, rec in self.store.items():
+            label = self.kinds.get(key) or "sha256:" + key
+            out.append({"hash": label, "links": [dict(v, url=u) for u, v in rec.items()]})
+        tmp = self.held_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "records": out}, f, separators=(",", ":"))
+        os.replace(tmp, self.held_path)
+
+    def load_held(self):
+        """Take back what this node held before it stopped, minus what has expired since."""
+        try:
+            with open(self.held_path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return 0
+        n = 0
+        for r in data.get("records", []) if isinstance(data, dict) else []:
+            parsed = parse_hash(r.get("hash")) if isinstance(r, dict) else None
+            if parsed:
+                ok, _ = self.accept(dht_key(*parsed), r.get("links"), f"{parsed[0]}:{parsed[1]}")
+                n += bool(ok)
+        return n
+
     async def stop(self):
         for t in self._tasks:
             t.cancel()
+        if self.held_path:
+            try:
+                await self.save_held()
+            except OSError as e:
+                print(f"couldn't save what this node holds: {e}", file=sys.stderr)
         if self.server:
             self.server.close()
             await self.server.wait_closed()
@@ -1143,6 +1205,19 @@ class Node:
         for label, url, size, checked_at, status in self.db.mine():
             if status == "failed":
                 continue
+            if status == "freed":
+                # a file you freed: re-downloading it every week would be a lot, so only check the
+                # site still has it at the same size; the full check happened before it was deleted
+                last = self.db.last_check(label, url)
+                if not last or now - last[0] > RECHECK_AFTER:
+                    gone, why = await asyncio.get_running_loop().run_in_executor(None, still_there, url, size)
+                    self.db.add_check(label, url, not gone, why)
+                    if gone:
+                        self.db.add_mine(label, url, size, checked_at, "failed")
+                        print(f"A link to a file you freed stopped working: {url} ({why})", file=sys.stderr)
+                        continue
+                groups.setdefault(label, []).append({"url": url, "checked": checked_at, "size": size})
+                continue
             if status == "matches" and (checked_at is None or now - checked_at > RECHECK_AFTER):
                 kind, hx = parse_hash(label)
                 res = await asyncio.get_running_loop().run_in_executor(None, check_link, url, {kind: hx}, size)
@@ -1381,7 +1456,7 @@ async def cmd_add(args):
     links = [{"url": u, "checked": now if s == "matches" else None, "size": size} for u, s in good]
     took = await node.announce(label, links)
     print(f"Announced {len(links)} link(s); {took} node(s) stored them.")
-    print("Links fade after a day unless a running node announces them again (hashlinks node).")
+    print("Links fade after 30 days unless a running node announces them again (hashlinks node).")
 
 
 async def lookup_plugin_links(lookups, hashes, size, known=(), allow_private=False):
@@ -1848,10 +1923,16 @@ async def cmd_free(args):
         except OSError as e:
             print(f"  kept {path}: {e}")
             continue
+        for url in urls:
+            db.add_mine("sha256:" + hashes["sha256"], url, size, time.time(), "freed")
         freed += size
         done += 1
     print(f"Freed {fmt_size(freed)}: deleted {done} file(s), each with a note left in its place.")
     print(f"To bring them back: hashlinks restore {shell_arg(args.folder)}")
+    print(
+        "A running `hashlinks node` keeps their links shared, and warns you if a site stops serving one, "
+        "while there's still another copy."
+    )
 
 
 def find_stubs(targets):
@@ -1884,9 +1965,12 @@ async def cmd_restore(args):
         sys.exit("Nothing to restore." if not args.list else "No freed files there.")
     total = sum(r["size"] for _, r in records)
     if args.list:
+        failed = {(h, u) for h, u, _s, _c, st in LocalDB().mine() if st == "failed"}
         for stub, rec in records:
             freed = time.strftime("%Y-%m-%d", time.localtime(rec.get("freed") or 0))
-            print(f"  {stub[: -len(STUB)]}  {fmt_size(rec['size'])}, freed {freed}, {len(rec['links'])} link(s)")
+            dead = sum(("sha256:" + rec["sha256"], u) in failed for u in rec["links"])
+            note = f", {dead} of them stopped working" if dead else ""
+            print(f"  {stub[: -len(STUB)]}  {fmt_size(rec['size'])}, freed {freed}, {len(rec['links'])} link(s){note}")
         print(
             f"{len(records)} freed file(s), {fmt_size(total)}. "
             "`hashlinks restore` with the same paths brings them back."
@@ -1977,7 +2061,10 @@ async def cmd_import(args):
     db = LocalDB()
     plugin = args.plugins[args.source][0]()
     loop = asyncio.get_running_loop()
-    raw = await loop.run_in_executor(None, lambda: list(plugin.records(args.what, args.limit))[: args.limit])
+    try:
+        raw = await loop.run_in_executor(None, lambda: list(plugin.records(args.what, args.limit))[: args.limit])
+    except Exception as e:  # the archive or list couldn't be read
+        sys.exit(f"Couldn't read {args.what}: {e}")
     records = []
     for label, link in raw:
         parsed = parse_hash(label) if isinstance(label, str) and ":" in label else None
@@ -2028,9 +2115,19 @@ async def cmd_plugins(args):
 
 async def cmd_node(args):
     db = LocalDB()
-    node = Node(host=args.host, port=args.port, db=db, allow_private=args.allow_private, check_budget=args.check_budget)
+    node = Node(
+        host=args.host,
+        port=args.port,
+        db=db,
+        allow_private=args.allow_private,
+        check_budget=args.check_budget,
+        held_path=os.path.join(data_dir(), "held.json"),
+    )
     await node.start()
     print(f"hashlinks {VERSION} node {node.id[:16]} listening on {args.host}:{node.port}")
+    held = node.load_held()
+    if held:
+        print(f"Holding {held} hash(es) from before it last stopped.")
     addrs = [parse_addr(b) for b in (args.bootstrap or [])] + db.peers()
     ok = await join(node, addrs)
     if ok or addrs:

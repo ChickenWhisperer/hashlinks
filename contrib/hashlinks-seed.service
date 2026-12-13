@@ -1,0 +1,11 @@
+# Imports the checksum lists in seeds.txt. Run by hashlinks-seed.timer.
+# Expects the repository at ~/hashlinks and hashlinks installed with pipx.
+[Unit]
+Description=hashlinks: import published checksum lists
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=HASHLINKS=%h/.local/bin/hashlinks
+ExecStart=%h/hashlinks/contrib/seed.sh

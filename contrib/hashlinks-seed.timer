@@ -1,0 +1,15 @@
+# Re-imports the checksum lists every two weeks, well inside the 30 days
+# records last, and picks up new releases.
+# Install:  cp hashlinks-seed.service hashlinks-seed.timer ~/.config/systemd/user/
+#           systemctl --user daemon-reload
+#           systemctl --user enable --now hashlinks-seed.timer
+[Unit]
+Description=hashlinks: import published checksum lists every two weeks
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=14d
+Persistent=true
+
+[Install]
+WantedBy=timers.target

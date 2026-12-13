@@ -128,8 +128,9 @@ record says "the file with this hash is at these links": web addresses,
 No one runs a central server and no one hosts a list. Every copy of
 hashlinks joins one network (Kademlia, the method BitTorrent uses to find
 peers without a tracker). Each record lives on the 20 nodes whose ids are
-closest to the file's hash. Records fade a day after they were last
-announced, so dead links drop out unless someone keeps confirming them.
+closest to the file's hash. Records fade 30 days after they were last
+announced, so dead links drop out unless someone keeps confirming them, and
+nodes that check links drop the ones that stop matching sooner.
 
 The network only suggests where to look. Your own computer downloads the
 copies and checks them before it calls anything safe.
@@ -153,6 +154,7 @@ anyone can add their own (see PLUGINS.md).
     hashlinks lookup FILE_OR_FOLDER  # every known link for a file (or hash)
     hashlinks add FILE URL [URL ...] # check links for a file and announce them
     hashlinks scan FOLDER --announce # announce where your downloads came from
+    hashlinks import checksums https://releases.ubuntu.com/24.04/SHA256SUMS
     hashlinks import wayback example.com/files/
     hashlinks import commons "Category name"
     hashlinks node                   # serve others and keep your links alive
@@ -232,6 +234,11 @@ downloading them. Each source is an import plugin:
   or folder, linked to the archived copy. Web pages are skipped, because
   they change too often; files are the point.
 - `commons CATEGORY`: files in a Wikimedia Commons category.
+- `checksums ADDRESS`: a `SHA256SUMS`-style list that a project publishes
+  next to its downloads, like Linux install images. Each file in the list
+  is linked to the address beside it, after a quick check that it's there.
+  `contrib/seeds.txt` lists some to start with, and `contrib/seed.sh`
+  imports them all.
 
 `--limit` (default 1000) caps how many, and `--dry-run` shows what would be
 announced. Imported links count as unchecked until someone confirms them.
@@ -239,7 +246,9 @@ announced. Imported links count as unchecked until someone confirms them.
 ### node
 
 Serves other people's lookups, holds records for them, and re-announces
-your own links every 12 hours (rechecking each one weekly first). It needs a
+your own links once a day (rechecking each one weekly first), including the
+links of files you freed, so they stay findable. It remembers what it holds
+across restarts. It needs a
 port others can reach: forward TCP 4747 on your router. On start it asks
 other nodes to connect back; if none can, it only asks and doesn't serve.
 

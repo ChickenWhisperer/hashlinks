@@ -54,7 +54,22 @@ joins through it. A small rented server keeps your home address out of it.
    "no known links" means it worked: you reached the node, and nobody has
    announced that file yet.
 
-8. **Share it.** Add `ADDRESS:4747` to `hashlinks/nodes.txt` in a pull
+8. **Check links, and seed it.** Give the node a daily download budget so
+   it can confirm links it holds and drop ones that stopped working, and
+   give it some well-known files to announce:
+
+       sed -i 's/--port 4747/--port 4747 --check-budget 1G/' ~/.config/systemd/user/hashlinks.service
+       cp hashlinks/contrib/hashlinks-seed.service hashlinks/contrib/hashlinks-seed.timer ~/.config/systemd/user/
+       systemctl --user daemon-reload
+       systemctl --user restart hashlinks
+       systemctl --user enable --now hashlinks-seed.timer
+
+   The seed timer imports the checksum lists in `contrib/seeds.txt` ten
+   minutes after boot and every two weeks after that; the node then
+   announces them again every day. The service expects the repository
+   copy at `~/hashlinks`, which step 5 put there.
+
+9. **Share it.** Add `ADDRESS:4747` to `hashlinks/nodes.txt` in a pull
    request. New copies of hashlinks read that list when they know no
    nodes yet, so nobody has to type `--bootstrap`.
 
@@ -97,4 +112,6 @@ account to pay-as-you-go keeps the free resources free and stops it.
 The same steps work on any Linux server: open TCP 4747 in its firewall,
 install hashlinks, and run `hashlinks node` with the service file in
 `contrib/`. `--check-budget 1G` lets it also confirm links others added,
-downloading up to that much a day.
+downloading up to that much a day, and `contrib/seed.sh` seeds it with
+well-known files (step 8 above). A node keeps what it holds in
+`held.json` in its data folder, so a restart doesn't empty it.
