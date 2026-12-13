@@ -1158,3 +1158,97 @@ def test_pyz_runs_and_finds_its_node_list(tmp_path):
     )
     out = subprocess.run([sys.executable, "-c", code, pyz], check=True, capture_output=True, text=True).stdout
     assert "4747" in out
+
+
+# ---------------------------------------------------------------- what a newcomer runs into
+
+
+def test_cli_safe_uses_what_this_computer_knows(home, web2, capsys, tmp_path):
+    base, alt, root = web2
+    dl = tmp_path / "Downloads"
+    dl.mkdir()
+    (dl / "file.bin").write_bytes((root / "file.bin").read_bytes())
+    make_firefox(home / "userhome", [(base + "/file.bin", dl / "file.bin", (dl / "file.bin").stat().st_size)])
+
+    async def go():
+        nodes = await make_net(5)
+        try:
+            boot = f"127.0.0.1:{nodes[0].port}"
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, hl.main, ["safe", str(dl), "--bootstrap", boot, "--allow-private"])
+            out = capsys.readouterr().out
+            assert "0 safe to delete, 1 with some copies, 0 with no known copy" in out
+            assert f"confirmed on {hl.site_of(base)}" in out
+            assert "Nothing was shared" in out and f"hashlinks scan {dl} --announce" in out
+            # safe only looks; the link found in the browser's history isn't announced
+            label = "sha256:" + hashlib.sha256((dl / "file.bin").read_bytes()).hexdigest()
+            assert not any(label in n.store for n in nodes)
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+def test_safe_keeps_long_lists_short(home, tmp_path):
+    mine = tmp_path / "many"
+    mine.mkdir()
+    for i in range(15):
+        (mine / f"f{i:02}.bin").write_bytes(bytes([i]) * 100)
+
+    async def go():
+        nodes = await make_net(3)
+        try:
+            db = hl.LocalDB()
+            client = hl.Node(allow_private=True, db=db)
+            await client.bootstrap([("127.0.0.1", nodes[0].port)])
+            files = sorted(str(p) for p in mine.iterdir())
+            lines = []
+            await hl.safe_report(client, db, files, out=lines.append, folder=str(mine))
+            text = "\n".join(lines)
+            assert "0 safe to delete, 0 with some copies, 15 with no known copy" in text
+            assert "...and 5 more (add --all to list every file)" in text
+            assert "f09.bin" in text and "f10.bin" not in text
+            assert "hashlinks add FILE URL" in text
+            lines.clear()
+            await hl.safe_report(client, db, files, out=lines.append, show_all=True)
+            assert "f14.bin" in "\n".join(lines)
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+@pytest.fixture
+def picky(tmp_path):
+    """A site that refuses robots at /locked, and serves a web page at /page.html."""
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/locked":
+                self.send_response(403)
+                self.end_headers()
+                return
+            body = b"<html><body><a href='/real.pdf'>Download</a></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.shutdown()
+
+
+def test_check_link_explains_refusals_and_web_pages(picky):
+    want = hashlib.sha256(b"the real file").hexdigest()
+    res = hl.check_link(picky + "/locked", want, 13)
+    assert not res.checked and "only let browsers download" in res.reason
+    res = hl.check_link(picky + "/page.html", want, 13)
+    assert res.checked and res.gone and res.reason == hl.WEB_PAGE
+    res = hl.check_link(picky + "/page.html", want)  # size unknown: found from the content instead
+    assert res.reason == hl.WEB_PAGE

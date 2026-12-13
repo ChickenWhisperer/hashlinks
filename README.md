@@ -43,6 +43,7 @@ and run it with Python: `python3 hashlinks.pyz safe ~/Downloads`.
 It sorts the folder into three groups:
 
     Checking 214 file(s) in /home/sam/Downloads
+    3 safe to delete, 5 with some copies, 206 with no known copy
 
     Safe to delete (exact copies on 2+ sites): 3 file(s), 4.1 GB
       /home/sam/Downloads/debian-12.8.0-amd64-netinst.iso  (confirmed on debian.org, kernel.org)
@@ -54,19 +55,32 @@ It sorts the folder into three groups:
 
     No known copy anywhere (keep these): 206 file(s), 9.8 GB
       ...
+      ...and 196 more (add --all to list every file)
 
     Downloaded 4.3 GB to confirm copies. Nothing was deleted.
 
 ### What to expect
 
-The network is new, so at first most files land in "No known copy". It
-gets more useful as people share where their files came from. You can
-help: your browser remembers where each download came from, and
+The network is new, so at first most files land in "No known copy". `safe`
+also uses what your own computer remembers: your browser's download history
+(Firefox, Chrome, Chromium, Brave, Edge and others built on them) and git
+checkouts of public repositories. Those count once hashlinks has downloaded
+them and found the same file, but `safe` never shares them.
+
+It gets more useful as people share where their files came from. You can
+help:
 
     hashlinks scan ~/Downloads --announce
 
-shares those addresses, after checking that each one still serves the exact
-same file.
+shares the addresses your computer remembers, after checking that each one
+still serves the exact same file. For a file it doesn't know about, give the
+link yourself:
+
+    hashlinks add ~/Downloads/manual.pdf https://example.com/files/manual.pdf
+
+The link has to lead straight to the file, not to a page with a download
+button on it. Some sites only send files to web browsers; links to those
+are kept but marked unchecked.
 
 ### What it sends, and what it downloads
 
@@ -77,6 +91,9 @@ same file.
 - Before calling a file safe to delete, it downloads the copies and checks
   they're byte-for-byte identical. That uses up to 5 GB per run
   (`--max-download` changes it). Checks are remembered for 30 days.
+- The addresses your browser and git remember are read on your computer.
+  `safe` downloads from them to check, but only `scan --announce` shares
+  them.
 - Folders whose names start with a dot (like `.ssh`) are skipped.
 
 ## How it works

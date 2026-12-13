@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.1 (2026-12-13)
+
+- `safe` now also uses what this computer remembers: browser download
+  history and git checkouts. Those links are checked by downloading, like
+  any other, and are never shared by `safe`; it says how to share them.
+- `safe` starts with a one-line count, keeps the "no known copy" list to
+  ten files (`--all` lists them all), and ends with what to do next.
+- A link the site won't send to hashlinks (HTTP 401, 403 or 429) is kept
+  as unchecked instead of being dropped, with a note saying why.
+- A link that leads to a web page instead of the file now says so.
+
 ## 0.1.0 (2026-12-13)
 
 First public version.

@@ -29,6 +29,7 @@ import os
 import random
 import re
 import secrets
+import shlex
 import shutil
 import sqlite3
 import struct
@@ -40,7 +41,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 K = 20  # nodes that hold each record, and bucket size
 ALPHA = 3  # parallel queries during a lookup
@@ -249,6 +250,9 @@ class CheckResult:
         return f"CheckResult({self.ok}, {self.reason!r}, checked={self.checked}, gone={self.gone})"
 
 
+WEB_PAGE = "it leads to a web page, not the file; give the address the page's download button uses"
+
+
 def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30):
     """Download a link directly (never through Tor) and compare it with the wanted hashes.
 
@@ -273,11 +277,15 @@ def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     hs = {k: hashlib.new(k) for k in want}
     got = 0
+    page = False
     try:
         with opener.open(req, timeout=timeout) as resp:
+            page = (resp.headers.get_content_type() or "") in ("text/html", "application/xhtml+xml")
             length = resp.headers.get("Content-Length")
             enc = (resp.headers.get("Content-Encoding") or "identity").lower()
             if length is not None and want_size is not None and enc == "identity":
+                if int(length) != want_size and page:
+                    return CheckResult(False, WEB_PAGE, gone=True)
                 if int(length) != want_size:
                     return CheckResult(False, f"size differs ({length} bytes, expected {want_size})", gone=True)
             limit = min(max_bytes, want_size) if want_size is not None else max_bytes
@@ -293,12 +301,19 @@ def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30):
                 for h in hs.values():
                     h.update(chunk)
     except urllib.error.HTTPError as e:
+        if e.code in (401, 403, 429):
+            return CheckResult(
+                False,
+                f"the site wouldn't send it to hashlinks (HTTP {e.code}); some sites only let browsers download",
+                checked=False,
+                nbytes=got,
+            )
         return CheckResult(False, f"download failed: HTTP {e.code}", gone=e.code in (404, 410), nbytes=got)
     except Exception as e:  # network errors, timeouts
         return CheckResult(False, f"download failed: {e}", nbytes=got)
     for kind, h in hs.items():
         if h.hexdigest() != want[kind]:
-            return CheckResult(False, "content differs", gone=True, nbytes=got)
+            return CheckResult(False, WEB_PAGE if page else "content differs", gone=True, nbytes=got)
     return CheckResult(True, "matches", nbytes=got)
 
 
@@ -1469,9 +1484,16 @@ async def safe_report(
     out=print,
     lookups=(),
     allow_private=False,
+    scans=(),
+    show_all=False,
+    folder=None,
 ):
-    """Sort files by how safely they could be deleted. Nothing is ever deleted."""
+    """Sort files by how safely they could be deleted. Nothing is ever deleted.
+
+    Scan plugins add the places this computer remembers files coming from. Those are
+    checked like any other link, but never announced: sharing them is up to you."""
     groups = {"safe": [], "some": [], "none": [], "skipped": []}
+    local_found, local_matched = 0, 0
     fresh = recheck_days * 86400
     spent = 0
     for path in files:
@@ -1483,7 +1505,16 @@ async def safe_report(
         label = "sha256:" + hashes["sha256"]
         links = await node.lookup_file(hashes)
         links += await lookup_plugin_links(lookups, hashes, size, links, allow_private)
-        confirmed, others, unchecked, budget_hit = set(), set(), 0, False
+        seen = {lk["url"] for lk in links}
+        local = []
+        for src in scans:
+            for u in plugin_urls(src, "urls_for", path):
+                if u not in seen and not link_problem(u, allow_private):
+                    seen.add(u)
+                    local.append(u)
+                    links.append({"url": u, "checked": None, "via": src.name, "size": size})
+        local_found += bool(local)
+        confirmed, others, unchecked, budget_hit, local_ok = set(), set(), 0, False, False
         # archives first, then links someone checked recently
         links.sort(key=lambda lk: (not is_archive(lk["url"]), -(lk["checked"] or 0)))
         for lk in links:
@@ -1499,6 +1530,7 @@ async def safe_report(
             if prev and time.time() - prev[0] < fresh:
                 if prev[1]:
                     confirmed.add(site)
+                    local_ok = local_ok or url in local
                 continue
             if spent + size > budget:
                 budget_hit = True
@@ -1513,8 +1545,10 @@ async def safe_report(
                 db.add_check(label, url, res.ok, res.reason)
             if res.ok:
                 confirmed.add(site)
+                local_ok = local_ok or url in local
             elif not res.checked and trust_others and lk.get("checked") and time.time() - lk["checked"] < fresh:
                 others.add(site)
+        local_matched += local_ok
         sites = confirmed | (others if trust_others else set())
         entry = (path, size, sorted(confirmed), sorted(others - confirmed), unchecked, budget_hit)
         if len(sites) >= min_sites:
@@ -1526,12 +1560,13 @@ async def safe_report(
         else:
             groups["none"].append(entry)
 
-    def show(title, entries):
+    def show(title, entries, limit=None):
         if not entries:
             return
         total = sum(e[1] for e in entries)
         out(f"\n{title}: {len(entries)} file(s), {fmt_size(total)}")
-        for path, _size, conf, oth, unch, _ in entries:
+        shown = entries if limit is None or show_all or len(entries) <= limit + 2 else entries[:limit]
+        for path, _size, conf, oth, unch, _ in shown:
             bits = []
             if conf:
                 bits.append("confirmed on " + ", ".join(conf))
@@ -1540,10 +1575,17 @@ async def safe_report(
             if unch:
                 bits.append(f"{unch} unchecked link(s)")
             out(f"  {path}" + (f"  ({'; '.join(bits)})" if bits else ""))
+        if len(shown) < len(entries):
+            out(f"  ...and {len(entries) - len(shown)} more (add --all to list every file)")
 
+    n = {k: len(v) for k, v in groups.items()}
+    out(
+        f"{n['safe']} safe to delete, {n['some']} with some copies, {n['none']} with no known copy"
+        + (f", {n['skipped']} not sorted" if n["skipped"] else "")
+    )
     show(f"Safe to delete (exact copies on {min_sites}+ sites)", groups["safe"])
     show("Some copies, but fewer than that", groups["some"])
-    show("No known copy anywhere (keep these)", groups["none"])
+    show("No known copy anywhere (keep these)", groups["none"], limit=10)
     if groups["skipped"]:
         out(f"\nNot sorted: {len(groups['skipped'])} file(s)")
         for path, why in groups["skipped"]:
@@ -1553,6 +1595,18 @@ async def safe_report(
         if line:
             out(line)
     out(f"\nDownloaded {fmt_size(spent)} to confirm copies. Nothing was deleted.")
+    where = shlex.quote(folder) if folder else "FOLDER"
+    if local_matched:
+        out(
+            f"\nThis computer remembers where {local_found} of these files came from (browser history, git), "
+            f"and {local_matched} are still there. Nothing was shared. To share those links so others can find them:\n"
+            f"  hashlinks scan {where} --announce"
+        )
+    elif n["none"] and not n["safe"] and not n["some"]:
+        out(
+            "\nThe network is new, so most files have no known copy yet. "
+            "If you know where one came from, share it:\n  hashlinks add FILE URL"
+        )
     return groups
 
 
@@ -1560,6 +1614,7 @@ async def cmd_safe(args):
     db = LocalDB()
     lookups = chosen_plugins(args.plugins, "lookup", args.use, args.skip)
     node = await client_node(args, db)
+    scans = chosen_plugins(args.plugins, "scan", args.use, args.skip)
     files = list(walk_files(args.folder, min_size=args.min_size))
     print(f"Checking {len(files)} file(s) in {args.folder}")
     await safe_report(
@@ -1573,6 +1628,9 @@ async def cmd_safe(args):
         max_check=args.max_check,
         lookups=lookups,
         allow_private=args.allow_private,
+        scans=scans,
+        show_all=args.all,
+        folder=args.folder,
     )
 
 
@@ -1721,7 +1779,8 @@ def main(argv=None):
         action="store_true",
         help="also count links other people checked, when you can't download them yourself",
     )
-    choose(p, "lookup")
+    p.add_argument("--all", action="store_true", help="list every file, not just the first few of a long group")
+    choose(p, "lookup or scan")
     net(p)
     p = sub.add_parser("import", help="announce files from a public archive's own index")
     importers = {n: c for n, (c, _o) in plugins.items() if c.kind == "import"}
