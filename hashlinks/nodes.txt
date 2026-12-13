@@ -4,3 +4,5 @@
 #
 # Running a node others can reach and willing to keep it up? Add its address
 # in a pull request. Everyone who uses hashlinks will see it.
+
+144.24.37.220:4747    # Oracle Cloud, Phoenix
