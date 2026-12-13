@@ -1472,6 +1472,13 @@ async def cmd_scan(args):
     print(f"Announced {total} checked link(s).")
 
 
+def shell_arg(s):
+    """s as it would be typed in a terminal: unquoted when that's safe."""
+    if re.fullmatch(r"[\w@%+=:,./\\~-]+", s):
+        return s
+    return f'"{s}"' if os.name == "nt" else shlex.quote(s)
+
+
 async def safe_report(
     node,
     db,
@@ -1595,7 +1602,7 @@ async def safe_report(
         if line:
             out(line)
     out(f"\nDownloaded {fmt_size(spent)} to confirm copies. Nothing was deleted.")
-    where = shlex.quote(folder) if folder else "FOLDER"
+    where = shell_arg(folder) if folder else "FOLDER"
     if local_matched:
         out(
             f"\nThis computer remembers where {local_found} of these files came from (browser history, git), "
