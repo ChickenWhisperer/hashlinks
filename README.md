@@ -20,7 +20,7 @@ The network only suggests where to look. Before hashlinks calls a file safe
 to delete, your own computer downloads the copies and checks that they are
 byte-for-byte identical. hashlinks never deletes anything itself.
 
-One Python file, standard library only, Python 3.9 or newer.
+One Python file, standard library only, Python 3.10 or newer.
 
 ## Install
 

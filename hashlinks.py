@@ -12,7 +12,7 @@ delete, your own computer downloads the copies and confirms they match.
 Only small messages (hashes and links) cross the network. With --tor those
 messages go through Tor; downloading a link to check it always goes direct.
 
-Standard library only. Python 3.9+.
+Standard library only. Python 3.10+.
 """
 
 import argparse
@@ -823,7 +823,7 @@ class Node:
                 break
             msg = {"type": "find_links", "key": target} if want_links else {"type": "find_node", "target": target}
             replies = await asyncio.gather(*(self.rpc(c, msg) for c in pending))
-            for c, rep in zip(pending, replies):
+            for c, rep in zip(pending, replies, strict=True):
                 asked.add(c.id)
                 if rep is None:
                     shortlist.pop(c.id, None)
@@ -1005,7 +1005,7 @@ def wayback_records(url_prefix, limit=1000):
         return
     header = rows[0]
     for row in rows[1:]:
-        r = dict(zip(header, row))
+        r = dict(zip(header, row, strict=False))
         hx = wayback_digest_to_hex(r.get("digest", ""))
         if not hx or (r.get("mimetype") or "").startswith("text/html"):
             continue  # web pages change too often to be useful here; files are the point
