@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.0 (2026-12-13)
+
+- `free FOLDER`: deletes the files `safe` calls safe to delete, after
+  asking, and leaves a small `NAME.hashlinks` note in place of each.
+  It only deletes files it downloaded and matched itself within the last
+  week, on at least two separate sites.
+- `restore`: downloads freed files back to where they were, checks they're
+  identical, and puts back their old date. If the saved links stopped
+  working, it asks the network for newer ones. `--list` shows what's freed.
+- Hidden files (names starting with a dot) and `__pycache__` folders are
+  never hashed or looked up. Hidden folders already weren't.
+- `lookup` takes folders.
+- `scan` lists ten files unless asked for `--all`, and `scan --announce`
+  checks four links at a time, shows a counter, and ends with a short
+  summary, including files no node took.
+- Clearer `--help` with where to start; `add` explains what to do with a
+  folder or a missing link; "Some copies, but fewer than that" is now
+  "On fewer than 2 sites (keep these)".
+
 ## 0.1.1 (2026-12-13)
 
 - `safe` now also uses what this computer remembers: browser download

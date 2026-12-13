@@ -522,7 +522,7 @@ def test_safe_report(home, web2):
             # a second run trusts the recent checks and downloads nothing
             lines.clear()
             g = await hl.safe_report(client, db, files, min_sites=2, out=lines.append)
-            assert names("safe") == ["a.bin"] and "Downloaded 0 B" in lines[-1]
+            assert names("safe") == ["a.bin"] and any("Downloaded 0 B" in ln for ln in lines)
             # with no download allowance and no earlier checks, nothing can be confirmed
             db2 = hl.LocalDB(str(root.parent / "other.db"))
             g = await hl.safe_report(client, db2, files, budget=0, out=lambda *_: None)
@@ -831,7 +831,7 @@ def test_cli_scan_uses_history_and_explains_nothing(home, web, capsys, tmp_path)
         nodes = await make_net(4)
         try:
             loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, hl.main, ["scan", str(folder)])
+            await loop.run_in_executor(None, hl.main, ["scan", str(folder), "--allow-private"])
             out = capsys.readouterr().out
             assert "firefox: read 1 download(s)" in out and "Found by: firefox (1)" in out
             assert "1 of 1 file(s) remember" in out and base + "/file.bin" in out and "--announce" in out
@@ -989,7 +989,7 @@ def test_user_plugins(home, web, capsys, tmp_path, monkeypatch):
     assert "Skipped plugin file" in cap.err and "bad.py" in cap.err
     assert "Two plugins are named git" in cap.err
 
-    hl.main(["scan", str(folder), "--skip", "git"])
+    hl.main(["scan", str(folder), "--skip", "git", "--allow-private"])
     cap = capsys.readouterr()
     assert "Found by: notes (1)" in cap.out and base + "/file.bin" in cap.out
     assert cap.err.count("Plugin broken stopped working") == 1  # reported once, then left out
@@ -1117,15 +1117,28 @@ def test_packaged_node_list_parses():
         assert hl.parse_node_list(f.read()), "nodes.txt lists no node"
 
 
-def test_lookup_skips_folders_with_a_note(home, tmp_path, capsys):
+def test_lookup_takes_folders(home, tmp_path, capsys):
     folder = tmp_path / "docs"
-    folder.mkdir()
-    with pytest.raises(SystemExit) as e:
-        hl.main(["lookup", str(folder), str(tmp_path / "missing.txt")])
-    assert "Nothing to look up" in str(e.value)
+    (folder / "sub").mkdir(parents=True)
+    (folder / "sub" / "a.txt").write_text("a")
+    (folder / ".secret").write_text("never looked up")
+
+    async def go():
+        nodes = await make_net(3)
+        try:
+            label = "sha256:" + hashlib.sha256(b"a").hexdigest()
+            await nodes[0].announce(label, [{"url": "https://example.com/a.txt"}])
+            boot = f"127.0.0.1:{nodes[0].port}"
+            args = ["lookup", str(folder), str(tmp_path / "missing.txt"), "--bootstrap", boot, "--allow-private"]
+            await asyncio.get_running_loop().run_in_executor(None, hl.main, args)
+        finally:
+            await stop_all(nodes)
+
+    run(go())
     out = capsys.readouterr().out
-    assert f"skipped {folder}: a folder" in out
     assert "missing.txt: neither a file nor" in out
+    assert "https://example.com/a.txt" in out and "1 of 1 file(s) in the folder(s) have known links" in out
+    assert ".secret" not in out
 
 
 def test_add_explains_local_files_given_as_links(home, tmp_path, capsys):
@@ -1138,11 +1151,32 @@ def test_add_explains_local_files_given_as_links(home, tmp_path, capsys):
     assert f"skipped {b}: that's a file or folder here, not a link" in capsys.readouterr().out
 
 
+def test_add_explains_folders_and_missing_links(home, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        hl.main(["add", str(tmp_path)])
+    assert "hashlinks scan" in str(e.value) and "--announce" in str(e.value)
+    f = tmp_path / "a.txt"
+    f.write_text("a")
+    with pytest.raises(SystemExit) as e:
+        hl.main(["add", str(f)])
+    assert "Give the file's download link too" in str(e.value)
+
+
+def test_walk_files_leaves_out_hidden_and_cache(tmp_path):
+    for rel in ["a.txt", ".netrc", ".ssh/id_ed25519", "pkg/__pycache__/x.pyc", "pkg/b.py", "c.txt.hashlinks"]:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x")
+    got = sorted(os.path.relpath(p, tmp_path) for p in hl.walk_files(str(tmp_path)))
+    assert got == ["a.txt", os.path.join("pkg", "b.py")]
+    assert [os.path.basename(p) for p in hl.walk_files(str(tmp_path), stubs=True)] == ["c.txt.hashlinks"]
+
+
 def test_no_command_shows_help_and_where_to_start(capsys):
     hl.main([])
     out = capsys.readouterr().out
     assert "usage: hashlinks" in out
-    assert "hashlinks safe ~/Downloads" in out
+    assert "hashlinks safe ~/Downloads" in out and "hashlinks free" in out and "hashlinks restore" in out
 
 
 def test_pyz_runs_and_finds_its_node_list(tmp_path):
@@ -1252,3 +1286,72 @@ def test_check_link_explains_refusals_and_web_pages(picky):
     assert res.checked and res.gone and res.reason == hl.WEB_PAGE
     res = hl.check_link(picky + "/page.html", want)  # size unknown: found from the content instead
     assert res.reason == hl.WEB_PAGE
+
+
+def test_free_then_restore(home, web2, capsys, tmp_path, monkeypatch):
+    base, alt, root = web2
+    (root / "a.bin").write_bytes(b"A" * 5000)
+    mine = tmp_path / "mine"
+    (mine / "sub").mkdir(parents=True)
+    a = mine / "sub" / "a.bin"
+    a.write_bytes(b"A" * 5000)
+    os.utime(a, (1_600_000_000, 1_600_000_000))
+    (mine / "c.bin").write_bytes(b"C" * 5000)
+    label = "sha256:" + hashlib.sha256(b"A" * 5000).hexdigest()
+
+    async def go():
+        nodes = await make_net(4)
+        try:
+            boot = f"127.0.0.1:{nodes[0].port}"
+            net = ["--bootstrap", boot, "--allow-private"]
+            await nodes[0].announce(label, [{"url": base + "/a.bin"}, {"url": alt + "/a.bin"}])
+            loop = asyncio.get_running_loop()
+
+            def cli(*argv):
+                return loop.run_in_executor(None, hl.main, [*argv, *net])
+
+            # a dry run, and a run nobody can confirm, delete nothing
+            await cli("free", str(mine), "--dry-run")
+            assert "1 file(s), 4.9 KB, can be freed" in capsys.readouterr().out and a.exists()
+            monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+            with pytest.raises(SystemExit) as e:
+                await cli("free", str(mine))
+            assert "--yes" in str(e.value) and a.exists()
+
+            await cli("free", str(mine), "--yes")
+            out = capsys.readouterr().out
+            assert "Freed 4.9 KB: deleted 1 file(s)" in out
+            assert not a.exists() and (mine / "c.bin").exists()
+            note = json.loads((mine / "sub" / "a.bin.hashlinks").read_text())
+            assert note["sha256"] == label[7:] and len(note["links"]) == 2 and "hashlinks restore" in note["note"]
+
+            await cli("restore", str(mine), "--list")
+            assert "1 freed file(s), 4.9 KB" in capsys.readouterr().out
+
+            # the saved links have stopped working, so the network is asked for newer ones
+            note["links"] = [base + "/gone.bin"]
+            (mine / "sub" / "a.bin.hashlinks").write_text(json.dumps(note))
+            await cli("restore", str(mine))
+            out = capsys.readouterr().out
+            assert "Restored 1 of 1 file(s)" in out
+            assert a.read_bytes() == b"A" * 5000 and int(a.stat().st_mtime) == 1_600_000_000
+            assert not (mine / "sub" / "a.bin.hashlinks").exists()
+            assert sorted(os.listdir(mine / "sub")) == ["a.bin"]  # no partial download left behind
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+def test_restore_keeps_the_note_when_nothing_works(home, web, capsys, tmp_path):
+    base, root = web
+    f = tmp_path / "x.bin"
+    rec = {"hashlinks": 1, "name": "x.bin", "size": 3, "sha256": hashlib.sha256(b"xyz").hexdigest(), "links": []}
+    rec["links"] = [base + "/other.bin"]  # serves something else
+    hl.write_stub(str(f), rec)
+    hl.LocalDB()  # no nodes known, so the network can't help either
+    with pytest.raises(SystemExit):
+        hl.main(["restore", str(f), "--allow-private"])
+    out = capsys.readouterr().out
+    assert "size differs" in out and "the note stays" in out
+    assert (tmp_path / "x.bin.hashlinks").exists() and not f.exists()

@@ -31,17 +31,19 @@ import re
 import secrets
 import shlex
 import shutil
+import stat
 import sqlite3
 import struct
 import sys
 import tempfile
+import textwrap
 import time
 import types
 import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 
 K = 20  # nodes that hold each record, and bucket size
 ALPHA = 3  # parallel queries during a lookup
@@ -253,7 +255,7 @@ class CheckResult:
 WEB_PAGE = "it leads to a web page, not the file; give the address the page's download button uses"
 
 
-def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30):
+def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30, sink=None):
     """Download a link directly (never through Tor) and compare it with the wanted hashes.
 
     want is {"sha256": hex, "sha1": hex}; every hash given must match.
@@ -300,6 +302,8 @@ def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30):
                     return CheckResult(False, "file is larger than the download limit", checked=False, nbytes=got)
                 for h in hs.values():
                     h.update(chunk)
+                if sink is not None:
+                    sink.write(chunk)
     except urllib.error.HTTPError as e:
         if e.code in (401, 403, 429):
             return CheckResult(
@@ -554,10 +558,18 @@ def plugin_urls(plugin, method, *args):
     return [u for u in got if isinstance(u, str) and u]
 
 
-def walk_files(folder, min_size=0):
+STUB = ".hashlinks"  # the note `free` leaves where a file was
+SKIP_DIRS = {"__pycache__"}
+
+
+def walk_files(folder, min_size=0, stubs=False):
+    """Files under folder, leaving out hidden files and folders (names starting with a dot),
+    __pycache__ folders and links. With stubs=True, only the notes `free` left behind."""
     for root, dirs, files in os.walk(folder):
-        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS)
         for name in sorted(files):
+            if name.startswith(".") or name.endswith(STUB) != stubs:
+                continue
             p = os.path.join(root, name)
             try:
                 if os.path.islink(p) or not os.path.isfile(p) or os.path.getsize(p) < min_size:
@@ -1338,6 +1350,13 @@ def gather_links(hashes, size, urls, allow_private, max_bytes, db=None):
 
 async def cmd_add(args):
     db = LocalDB()
+    if os.path.isdir(args.file):
+        sys.exit(
+            "add takes one file and its download links. To share where the files in a folder came from:\n"
+            f"  hashlinks scan {shell_arg(args.file)} --announce"
+        )
+    if not args.url:
+        sys.exit(f"Give the file's download link too: hashlinks add {shell_arg(args.file)} URL")
     hashes, size, path = resolve_target(args.file)
     if size is None:
         sys.exit("add needs the file itself, so its links can be checked")
@@ -1382,8 +1401,13 @@ async def lookup_plugin_links(lookups, hashes, size, known=(), allow_private=Fal
 async def cmd_lookup(args):
     db = LocalDB()
     lookups = chosen_plugins(args.plugins, "lookup", args.use, args.skip)
-    targets = []
+    targets, from_folders = [], set()
     for target in args.target:
+        if os.path.isdir(target):
+            found = list(walk_files(target))
+            targets += found
+            from_folders.update(found)
+            continue
         why = target_problem(target)
         if why:
             print(f"skipped {target}: {why}")
@@ -1391,11 +1415,19 @@ async def cmd_lookup(args):
             targets.append(target)
     if not targets:
         sys.exit("Nothing to look up.")
+    unknown = 0
     node = await client_node(args, db)
     for target in targets:
-        hashes, size, path = resolve_target(target)
+        try:
+            hashes, size, path = resolve_target(target)
+        except OSError as e:
+            print(f"skipped {target}: can't read it ({e})")
+            continue
         links = await node.lookup_file(hashes)
         links += await lookup_plugin_links(lookups, hashes, size, links, args.allow_private)
+        if not links and target in from_folders:
+            unknown += 1
+            continue
         print(f"{path or target}")
         if args.check and size is not None:
             for lk in links:
@@ -1416,10 +1448,18 @@ async def cmd_lookup(args):
             print(f"  {lk['url']}  [{', '.join(extra)}]{note}")
         n, sites = safety_summary(links)
         print(f"  {n} checked link(s) on {sites} site(s)")
+    if from_folders:
+        print(f"{len(from_folders) - unknown} of {len(from_folders)} file(s) in the folder(s) have known links.")
     for lp in lookups:
         line = call_plugin(lp, "summary")
         if line:
             print(line)
+
+
+def progress(i, n, what):
+    """A one-line counter that rewrites itself, only when someone is watching."""
+    if sys.stdout.isatty():
+        print(f"\r  {what} {i}/{n}", end="" if i < n else "\n", flush=True)
 
 
 async def cmd_scan(args):
@@ -1430,7 +1470,8 @@ async def cmd_scan(args):
         scanned += 1
         urls = []
         for src in sources:
-            got = plugin_urls(src, "urls_for", p)
+            # links that could never be shared (private addresses, passwords in them) are left out here
+            got = [u for u in plugin_urls(src, "urls_for", p) if not link_problem(u, args.allow_private)]
             if got:
                 by_plugin[src.name] = by_plugin.get(src.name, 0) + 1
                 urls += got
@@ -1444,8 +1485,6 @@ async def cmd_scan(args):
         line = call_plugin(src, "summary")
         if line:
             print(line)
-    for p, urls in found:
-        print(f"{p}\n  " + "\n  ".join(urls))
     if not found:
         print("Looked with these plugins:")
         for src in sources:
@@ -1453,23 +1492,68 @@ async def cmd_scan(args):
         print("`hashlinks plugins` lists them all. You can still add links yourself: hashlinks add FILE URL")
         return
     if not args.announce:
-        print("Add --announce to check these addresses and share the ones that still match.")
+        shown = found if args.all or len(found) <= 12 else found[:10]
+        for p, urls in shown:
+            print(f"{p}\n  " + "\n  ".join(urls))
+        if len(shown) < len(found):
+            print(f"...and {len(found) - len(shown)} more (add --all to list every file)")
+        print(
+            "Nothing was shared. To check these addresses and share the ones that still match:\n"
+            f"  hashlinks scan {shell_arg(args.folder)} --announce"
+        )
         return
     node = await client_node(args, db)
-    total = 0
+    loop = asyncio.get_running_loop()
+    jobs = []
     for p, urls in found:
-        hashes, size = file_hashes(p)
-        print(f"{p}")
-        good = gather_links(hashes, size, urls, args.allow_private, args.max_check, db)
-        good = [u for u, s in good if s == "matches"]  # from a scan, only links that still match
-        now = time.time()
+        try:
+            hashes, size = await loop.run_in_executor(None, file_hashes, p)
+        except OSError as e:
+            print(f"skipped {p}: can't read it ({e})")
+            continue
+        jobs += [(p, hashes, size, u) for u in urls]
+    # a few downloads at a time; each one is small next to what a browser does
+    sem = asyncio.Semaphore(4)
+    done = 0
+
+    async def check(job):
+        nonlocal done
+        p, hashes, size, url = job
+        async with sem:
+            res = await loop.run_in_executor(None, lambda: check_link(url, hashes, size, max_bytes=args.max_check))
+        if res.checked:
+            db.add_check("sha256:" + hashes["sha256"], url, res.ok, res.reason)
+        done += 1
+        progress(done, len(jobs), "checking link")
+        return job, res
+
+    results = await asyncio.gather(*(check(j) for j in jobs))
+    matched, failed = {}, []
+    for (p, hashes, size, url), res in results:
+        if res.ok:
+            matched.setdefault(p, (hashes, size, []))[2].append(url)
+        else:
+            failed.append((p, url, res.reason))
+    now = time.time()
+    stored, lost = 0, 0
+    for i, (hashes, size, urls) in enumerate(matched.values(), 1):
         label = "sha256:" + hashes["sha256"]
-        for url in good:
+        for url in urls:
             db.add_mine(label, url, size, now, "matches")
-        if good:
-            await node.announce(label, [{"url": u, "checked": now, "size": size} for u in good])
-            total += len(good)
-    print(f"Announced {total} checked link(s).")
+        took = await node.announce(label, [{"url": u, "checked": now, "size": size} for u in urls])
+        stored += len(urls) if took else 0
+        lost += 0 if took else 1
+        progress(i, len(matched), "sharing file")
+    print(f"Checked {len(jobs)} link(s): {sum(len(v[2]) for v in matched.values())} still match.")
+    if failed:
+        print(f"Left out {len(failed)} that didn't:")
+        for p, _url, why in failed[:5]:
+            print(f"  {p}: {why}")
+        if len(failed) > 5:
+            print(f"  ...and {len(failed) - 5} more")
+    print(f"Announced {stored} checked link(s).")
+    if lost:
+        print(f"No node took the links for {lost} file(s), so they weren't shared. Run the same command again later.")
 
 
 def shell_arg(s):
@@ -1494,6 +1578,7 @@ async def safe_report(
     scans=(),
     show_all=False,
     folder=None,
+    freeing=False,
 ):
     """Sort files by how safely they could be deleted. Nothing is ever deleted.
 
@@ -1522,6 +1607,7 @@ async def safe_report(
                     links.append({"url": u, "checked": None, "via": src.name, "size": size})
         local_found += bool(local)
         confirmed, others, unchecked, budget_hit, local_ok = set(), set(), 0, False, False
+        good_urls = {}
         # archives first, then links someone checked recently
         links.sort(key=lambda lk: (not is_archive(lk["url"]), -(lk["checked"] or 0)))
         for lk in links:
@@ -1537,6 +1623,7 @@ async def safe_report(
             if prev and time.time() - prev[0] < fresh:
                 if prev[1]:
                     confirmed.add(site)
+                    good_urls.setdefault(site, url)
                     local_ok = local_ok or url in local
                 continue
             if spent + size > budget:
@@ -1552,12 +1639,22 @@ async def safe_report(
                 db.add_check(label, url, res.ok, res.reason)
             if res.ok:
                 confirmed.add(site)
+                good_urls.setdefault(site, url)
                 local_ok = local_ok or url in local
             elif not res.checked and trust_others and lk.get("checked") and time.time() - lk["checked"] < fresh:
                 others.add(site)
         local_matched += local_ok
         sites = confirmed | (others if trust_others else set())
-        entry = (path, size, sorted(confirmed), sorted(others - confirmed), unchecked, budget_hit)
+        entry = (
+            path,
+            size,
+            sorted(confirmed),
+            sorted(others - confirmed),
+            unchecked,
+            budget_hit,
+            [good_urls[s] for s in sorted(good_urls)],
+            hashes,
+        )
         if len(sites) >= min_sites:
             groups["safe"].append(entry)
         elif sites or unchecked:
@@ -1573,7 +1670,7 @@ async def safe_report(
         total = sum(e[1] for e in entries)
         out(f"\n{title}: {len(entries)} file(s), {fmt_size(total)}")
         shown = entries if limit is None or show_all or len(entries) <= limit + 2 else entries[:limit]
-        for path, _size, conf, oth, unch, _ in shown:
+        for path, _size, conf, oth, unch, *_ in shown:
             bits = []
             if conf:
                 bits.append("confirmed on " + ", ".join(conf))
@@ -1591,7 +1688,10 @@ async def safe_report(
         + (f", {n['skipped']} not sorted" if n["skipped"] else "")
     )
     show(f"Safe to delete (exact copies on {min_sites}+ sites)", groups["safe"])
-    show("Some copies, but fewer than that", groups["some"])
+    show(
+        f"On fewer than {min_sites} sites (keep these)" if min_sites > 1 else "Unconfirmed copies only (keep these)",
+        groups["some"],
+    )
     show("No known copy anywhere (keep these)", groups["none"], limit=10)
     if groups["skipped"]:
         out(f"\nNot sorted: {len(groups['skipped'])} file(s)")
@@ -1601,8 +1701,15 @@ async def safe_report(
         line = call_plugin(lp, "summary")
         if line:
             out(line)
-    out(f"\nDownloaded {fmt_size(spent)} to confirm copies. Nothing was deleted.")
+    out(f"\nDownloaded {fmt_size(spent)} to confirm copies." + ("" if freeing else " Nothing was deleted."))
     where = shell_arg(folder) if folder else "FOLDER"
+    if freeing:
+        return groups
+    if n["safe"]:
+        out(
+            f"\nTo delete the {n['safe']} file(s) that are safe to delete, leaving a small note in place of each "
+            f"so you can bring it back later:\n  hashlinks free {where}"
+        )
     if local_matched:
         out(
             f"\nThis computer remembers where {local_found} of these files came from (browser history, git), "
@@ -1639,6 +1746,231 @@ async def cmd_safe(args):
         show_all=args.all,
         folder=args.folder,
     )
+
+
+def write_stub(path, rec):
+    """Leave PATH.hashlinks: a small note that says what the file was and where to get it again."""
+    stub = path + STUB
+    tmp = stub + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(rec, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, stub)
+    return stub
+
+
+def read_stub(stub):
+    """The record in a note left by `free`, or None if it isn't one."""
+    try:
+        with open(stub, encoding="utf-8") as f:
+            rec = json.load(f)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(rec, dict) or rec.get("hashlinks") != 1:
+        return None
+    if not is_hex(rec.get("sha256"), 64) or not isinstance(rec.get("size"), int) or rec["size"] < 0:
+        return None
+    links = rec.get("links")
+    rec["links"] = [u for u in links if isinstance(u, str)] if isinstance(links, list) else []
+    return rec
+
+
+async def cmd_free(args):
+    db = LocalDB()
+    lookups = chosen_plugins(args.plugins, "lookup", args.use, args.skip)
+    scans = chosen_plugins(args.plugins, "scan", args.use, args.skip)
+    node = await client_node(args, db)
+    files = list(walk_files(args.folder, min_size=args.min_size))
+    print(f"Checking {len(files)} file(s) in {args.folder}")
+    groups = await safe_report(
+        node,
+        db,
+        files,
+        min_sites=args.min_sites,
+        recheck_days=args.recheck_days,
+        budget=args.max_download,
+        max_check=args.max_check,
+        lookups=lookups,
+        allow_private=args.allow_private,
+        scans=scans,
+        show_all=args.all,
+        folder=args.folder,
+        freeing=True,
+    )
+    # only files this computer downloaded and matched itself, on enough separate sites
+    chosen = [e for e in groups["safe"] if len(e[2]) >= args.min_sites]
+    if not chosen:
+        print(f"\nNothing to free: no file has exact copies on {args.min_sites} separate sites yet.")
+        return
+    total = sum(e[1] for e in chosen)
+    print(
+        f"\n{len(chosen)} file(s), {fmt_size(total)}, can be freed. Each is deleted and a small "
+        f"NAME{STUB} note is left in its place; `hashlinks restore` downloads it again."
+    )
+    if args.dry_run:
+        print("Dry run: nothing was deleted.")
+        return
+    if not args.yes:
+        if not sys.stdin.isatty():
+            sys.exit("Nothing was deleted. Add --yes to delete without being asked.")
+        if input(f"Delete these {len(chosen)} file(s)? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Nothing was deleted.")
+            return
+    freed, done = 0, 0
+    for path, size, _conf, _oth, _unch, _hit, urls, hashes in chosen:
+        try:
+            st = os.stat(path)
+            again, _ = file_hashes(path)  # it must still be the file that was checked
+        except OSError as e:
+            print(f"  kept {path}: can't read it now ({e})")
+            continue
+        if again != hashes:
+            print(f"  kept {path}: it changed while it was being checked")
+            continue
+        rec = {
+            "hashlinks": 1,
+            "note": "hashlinks deleted this file to free space. To get it back: hashlinks restore "
+            + shell_arg(path + STUB),
+            "name": os.path.basename(path),
+            "size": size,
+            "sha256": hashes["sha256"],
+            "sha1": hashes["sha1"],
+            "modified": st.st_mtime,
+            "mode": stat.S_IMODE(st.st_mode),
+            "links": urls,
+            "freed": time.time(),
+        }
+        try:
+            write_stub(path, rec)
+            os.remove(path)
+        except OSError as e:
+            print(f"  kept {path}: {e}")
+            continue
+        freed += size
+        done += 1
+    print(f"Freed {fmt_size(freed)}: deleted {done} file(s), each with a note left in its place.")
+    print(f"To bring them back: hashlinks restore {shell_arg(args.folder)}")
+
+
+def find_stubs(targets):
+    """Notes named by targets: a note, the file it stands for, or every note under a folder."""
+    stubs, missing = [], []
+    for t in targets:
+        if os.path.isdir(t):
+            stubs += list(walk_files(t, stubs=True))
+        elif t.endswith(STUB) and os.path.isfile(t):
+            stubs.append(t)
+        elif os.path.isfile(t + STUB):
+            stubs.append(t + STUB)
+        else:
+            missing.append(t)
+    return list(dict.fromkeys(stubs)), missing
+
+
+async def cmd_restore(args):
+    stubs, missing = find_stubs(args.target)
+    for t in missing:
+        print(f"skipped {t}: no {STUB} note there")
+    records = []
+    for stub in stubs:
+        rec = read_stub(stub)
+        if rec is None:
+            print(f"skipped {stub}: not a note hashlinks can read")
+        else:
+            records.append((stub, rec))
+    if not records:
+        sys.exit("Nothing to restore." if not args.list else "No freed files there.")
+    total = sum(r["size"] for _, r in records)
+    if args.list:
+        for stub, rec in records:
+            freed = time.strftime("%Y-%m-%d", time.localtime(rec.get("freed") or 0))
+            print(f"  {stub[: -len(STUB)]}  {fmt_size(rec['size'])}, freed {freed}, {len(rec['links'])} link(s)")
+        print(
+            f"{len(records)} freed file(s), {fmt_size(total)}. "
+            "`hashlinks restore` with the same paths brings them back."
+        )
+        return
+    db = LocalDB()
+    node = None
+    joined = False
+    done, got = 0, 0
+    for i, (stub, rec) in enumerate(records, 1):
+        dest = stub[: -len(STUB)]
+        hashes = {"sha256": rec["sha256"]}
+        if is_hex(rec.get("sha1"), 40):
+            hashes["sha1"] = rec["sha1"]
+        print(f"[{i}/{len(records)}] {dest}")
+        if os.path.exists(dest):
+            try:
+                same = file_hashes(dest)[0]["sha256"] == rec["sha256"]
+            except OSError:
+                same = False
+            if same:
+                os.remove(stub)
+                print("  already there; removed the note")
+                done += 1
+            else:
+                print("  skipped: a different file is there now")
+            continue
+        folder = os.path.dirname(dest) or "."
+        if shutil.disk_usage(folder).free < rec["size"]:
+            print(f"  skipped: not enough free space ({fmt_size(rec['size'])} needed)")
+            continue
+        tried = set()
+        ok = False
+        for attempt in range(2):
+            urls = [u for u in rec["links"] if u not in tried]
+            if attempt == 1:
+                # the saved links failed; ask the network for newer ones
+                if not joined:
+                    joined = True
+                    try:
+                        node = await client_node(args, db)
+                    except SystemExit as e:
+                        print(f"  {e}")
+                        node = None
+                if node is None:
+                    break
+                urls = [lk["url"] for lk in await node.lookup_file(hashes) if lk["url"] not in tried]
+            for url in urls:
+                tried.add(url)
+                if link_problem(url, args.allow_private) or not downloadable(url):
+                    continue
+                tmp = os.path.join(folder, f".{os.path.basename(dest)}.hashlinks-part")
+                try:
+                    with open(tmp, "wb") as f:
+                        res = await asyncio.get_running_loop().run_in_executor(
+                            None, lambda u=url, f=f, h=hashes, n=rec["size"]: check_link(u, h, n, max_bytes=n, sink=f)
+                        )
+                    if res.ok:
+                        os.replace(tmp, dest)
+                        try:
+                            os.chmod(dest, rec.get("mode") or 0o644)
+                            m = rec.get("modified")
+                            if isinstance(m, (int, float)):
+                                os.utime(dest, (m, m))
+                        except OSError:
+                            pass
+                        os.remove(stub)
+                        print(f"  restored from {url}")
+                        ok = True
+                        got += rec["size"]
+                        break
+                    print(f"  {url}: {res.reason}")
+                finally:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+            if ok:
+                break
+        if ok:
+            done += 1
+        else:
+            print("  no working link right now; the note stays so you can try again later")
+    print(f"Restored {done} of {len(records)} file(s), {fmt_size(got)} downloaded.")
+    if done < len(records):
+        sys.exit(1)
 
 
 async def cmd_import(args):
@@ -1727,7 +2059,24 @@ async def cmd_node(args):
 
 def main(argv=None):
     plugins = load_plugins()
-    ap = argparse.ArgumentParser(prog="hashlinks", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(
+        prog="hashlinks",
+        description=textwrap.fill(
+            "hashlinks finds out which of your files can be downloaded again from elsewhere, so you know what's "
+            "safe to delete. It shares only hashes (fingerprints) and links, never your files.",
+            78,
+        ),
+        epilog=(
+            "Start here:\n"
+            "  hashlinks safe ~/Downloads     see what has exact copies online (deletes nothing)\n"
+            "  hashlinks free ~/Downloads     delete those, leaving a note to restore each\n"
+            "  hashlinks restore ~/Downloads  download freed files back\n"
+            "  hashlinks scan ~/Downloads --announce\n"
+            "                                 share where your files came from\n\n"
+            "`hashlinks COMMAND --help` explains each command."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     ap.add_argument("--version", action="version", version=VERSION)
     sub = ap.add_subparsers(dest="cmd")
 
@@ -1755,39 +2104,69 @@ def main(argv=None):
         p.add_argument("--use", action="append", default=[], metavar="PLUGIN", help=f"turn on a {kind} plugin")
         p.add_argument("--skip", action="append", default=[], metavar="PLUGIN", help=f"turn off a {kind} plugin")
 
-    p = sub.add_parser("add", help="check links for a file and announce them")
-    p.add_argument("file")
-    p.add_argument("url", nargs="+")
-    net(p)
-    p = sub.add_parser("lookup", help="find where files can be downloaded")
-    p.add_argument("target", nargs="+", help="files, or hashes (sha256:..., sha1:... or bare hex)")
-    p.add_argument("--check", action="store_true", help="download each link now and confirm it")
-    choose(p, "lookup")
-    net(p)
-    p = sub.add_parser("scan", help="list files that remember where they were downloaded from")
-    p.add_argument("folder")
-    p.add_argument("--announce", action="store_true", help="check those addresses and announce the ones that match")
-    choose(p, "scan")
-    net(p)
-    p = sub.add_parser("safe", help="sort a folder by which files have confirmed copies elsewhere")
-    p.add_argument("folder")
-    p.add_argument("--min-sites", type=int, default=2, help="separate sites needed to call a file safe (default 2)")
-    p.add_argument("--recheck-days", type=int, default=30, help="trust your own checks this long (default 30)")
-    p.add_argument(
-        "--max-download",
-        type=parse_size,
-        default=5 << 30,
-        metavar="SIZE",
-        help="most to download in total while confirming copies (default 5G)",
+    def sorting(p, recheck=30):
+        p.add_argument("--min-sites", type=int, default=2, help="separate sites needed to call a file safe (default 2)")
+        p.add_argument(
+            "--recheck-days", type=int, default=recheck, help=f"trust your own checks this long (default {recheck})"
+        )
+        p.add_argument(
+            "--max-download",
+            type=parse_size,
+            default=5 << 30,
+            metavar="SIZE",
+            help="most to download in total while confirming copies (default 5G)",
+        )
+        p.add_argument("--min-size", type=parse_size, default=0, metavar="SIZE", help="skip smaller files")
+        p.add_argument("--all", action="store_true", help="list every file, not just the first few of a long group")
+        choose(p, "lookup or scan")
+        net(p)
+
+    p = sub.add_parser(
+        "safe",
+        help="see which files in a folder have exact copies online (deletes nothing)",
+        description="Sort a folder by which files have exact copies elsewhere. Nothing is deleted.",
     )
-    p.add_argument("--min-size", type=parse_size, default=0, metavar="SIZE", help="skip smaller files")
+    p.add_argument("folder")
     p.add_argument(
         "--trust-others",
         action="store_true",
         help="also count links other people checked, when you can't download them yourself",
     )
-    p.add_argument("--all", action="store_true", help="list every file, not just the first few of a long group")
-    choose(p, "lookup or scan")
+    sorting(p)
+    p = sub.add_parser(
+        "free",
+        help="delete files with exact copies on 2+ sites, leaving a note to restore each",
+        description=(
+            "Delete the files that safe says are safe to delete, after asking. Each one is replaced by a small "
+            f"NAME{STUB} note that `hashlinks restore` uses to download it again and check it's identical."
+        ),
+    )
+    p.add_argument("folder")
+    p.add_argument("--yes", action="store_true", help="delete without asking first")
+    p.add_argument("--dry-run", action="store_true", help="show what would be freed, delete nothing")
+    sorting(p, recheck=7)  # before deleting, links must have been confirmed within the week
+    p = sub.add_parser(
+        "restore",
+        help="download freed files back to where they were",
+        description=f"Bring back files that `free` deleted, from the links in their {STUB} notes.",
+    )
+    p.add_argument("target", nargs="+", help=f"folders, {STUB} notes, or the paths of freed files")
+    p.add_argument("--list", action="store_true", help="only list the freed files")
+    net(p)
+    p = sub.add_parser("lookup", help="find where files can be downloaded")
+    p.add_argument("target", nargs="+", help="files, folders, or hashes (sha256:..., sha1:... or bare hex)")
+    p.add_argument("--check", action="store_true", help="download each link now and confirm it")
+    choose(p, "lookup")
+    net(p)
+    p = sub.add_parser("add", help="share where one file can be downloaded")
+    p.add_argument("file")
+    p.add_argument("url", nargs="*", help="addresses that serve the file itself")
+    net(p)
+    p = sub.add_parser("scan", help="find where files came from (browser history, git), and share it")
+    p.add_argument("folder")
+    p.add_argument("--announce", action="store_true", help="check those addresses and share the ones that match")
+    p.add_argument("--all", action="store_true", help="list every file, not just the first few")
+    choose(p, "scan")
     net(p)
     p = sub.add_parser("import", help="announce files from a public archive's own index")
     importers = {n: c for n, (c, _o) in plugins.items() if c.kind == "import"}
@@ -1814,7 +2193,6 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if not args.cmd:
         ap.print_help()
-        print("\nNew here? Start with:  hashlinks safe ~/Downloads")
         return
     args.plugins = plugins
     fn = {
@@ -1822,6 +2200,8 @@ def main(argv=None):
         "lookup": cmd_lookup,
         "scan": cmd_scan,
         "safe": cmd_safe,
+        "free": cmd_free,
+        "restore": cmd_restore,
         "import": cmd_import,
         "node": cmd_node,
         "plugins": cmd_plugins,

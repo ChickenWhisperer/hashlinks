@@ -8,7 +8,9 @@ what you should keep.
 It compares your files against a shared list of where files can be
 downloaded. When an exact copy of a file is still online on at least two
 separate sites, it's safe to delete. When nobody knows of a copy, keep it.
-hashlinks only tells you; it never deletes anything.
+`safe` only tells you. `free` deletes those files when you say so, leaving
+a small note in place of each, and `restore` downloads them back when you
+need them.
 
 ## Try it
 
@@ -49,7 +51,7 @@ It sorts the folder into three groups:
       /home/sam/Downloads/debian-12.8.0-amd64-netinst.iso  (confirmed on debian.org, kernel.org)
       ...
 
-    Some copies, but fewer than that: 5 file(s), 210 MB
+    On fewer than 2 sites (keep these): 5 file(s), 210 MB
       /home/sam/Downloads/manual.pdf  (confirmed on example.com)
       ...
 
@@ -58,6 +60,25 @@ It sorts the folder into three groups:
       ...and 196 more (add --all to list every file)
 
     Downloaded 4.3 GB to confirm copies. Nothing was deleted.
+
+### Free up the space, and get it back
+
+    hashlinks free ~/Downloads
+
+checks the folder the same way, lists the files that are safe to delete,
+and asks before deleting them. Each deleted file leaves a small note beside
+where it was, like `debian-12.8.0-amd64-netinst.iso.hashlinks`, which says
+what the file was and where to download it. When you need it again:
+
+    hashlinks restore ~/Downloads        # every freed file in the folder
+    hashlinks restore ~/Downloads/debian-12.8.0-amd64-netinst.iso
+    hashlinks restore ~/Downloads --list # what's been freed
+
+`restore` downloads the file, checks it's identical to the one you had, and
+puts it back with its old date. If the saved links have stopped working, it
+asks the network for newer ones. `free` only deletes files it downloaded and
+matched itself within the last week (`--recheck-days`), on at least two
+separate sites (`--min-sites`). `--dry-run` shows what it would delete.
 
 ### What to expect
 
@@ -94,7 +115,9 @@ are kept but marked unchecked.
 - The addresses your browser and git remember are read on your computer.
   `safe` downloads from them to check, but only `scan --announce` shares
   them.
-- Folders whose names start with a dot (like `.ssh`) are skipped.
+- Hidden files and folders (names starting with a dot, like `.ssh` or
+  `.netrc`) and `__pycache__` folders are skipped: never hashed, looked up
+  or sent.
 
 ## How it works
 
@@ -125,7 +148,9 @@ anyone can add their own (see PLUGINS.md).
 ## Commands
 
     hashlinks safe FOLDER            # which files have confirmed copies elsewhere
-    hashlinks lookup FILE_OR_HASH    # every known link for a file
+    hashlinks free FOLDER            # delete those, leaving a note to restore each
+    hashlinks restore FOLDER_OR_FILE # download freed files back
+    hashlinks lookup FILE_OR_FOLDER  # every known link for a file (or hash)
     hashlinks add FILE URL [URL ...] # check links for a file and announce them
     hashlinks scan FOLDER --announce # announce where your downloads came from
     hashlinks import wayback example.com/files/
@@ -144,8 +169,9 @@ Sorts a folder into:
 
 - **Safe to delete:** exact copies confirmed on at least `--min-sites`
   separate sites (default 2).
-- **Some copies, but fewer than that:** includes files whose only links
-  can't be downloaded to check, like `.onion` or magnet links.
+- **On fewer than 2 sites:** copies confirmed on fewer sites than
+  `--min-sites`, and files whose only links can't be downloaded to check,
+  like `.onion` or magnet links.
 - **No known copy anywhere:** keep these.
 
 Archives (the Wayback Machine, Wikimedia Commons, Software Heritage) are
@@ -158,8 +184,8 @@ claim a link was checked.
 ### lookup
 
 Looks a file up by SHA-256 and SHA-1, so it finds both links people added
-and links imported from archive indexes (which publish SHA-1). Takes files
-or hashes (`sha256:...`, `sha1:...`, or bare hex). `--check` downloads each
+and links imported from archive indexes (which publish SHA-1). Takes files,
+folders (every file in them, listing the ones with links) or hashes (`sha256:...`, `sha1:...`, or bare hex). `--check` downloads each
 link now and confirms it.
 
 `lookup` and `safe` can also ask outside services by hash, through lookup
@@ -177,7 +203,8 @@ that service the hashes of your files. The one that comes with hashlinks:
 the ones that match. Links that can't be checked by downloading (`.onion`,
 magnet, ipfs, ed2k) are announced but marked unchecked.
 
-`scan` lists files that remember where they were downloaded from, using
+`scan` lists files that remember where they were downloaded from (`safe`
+and `free` use the same plugins, but never share what they find), using
 these plugins (all on; turn one off with `--skip NAME`):
 
 - `system-tags`: the address saved on the file itself (Linux
