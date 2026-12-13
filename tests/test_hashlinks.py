@@ -15,6 +15,8 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import hashlinks as hl
+from hashlinks.plugins import chromium, commons, firefox, software_heritage, system_tags, wayback
+from hashlinks.plugins import git as gitplugin
 
 
 def run(coro):
@@ -306,7 +308,7 @@ def test_origin_urls_linux(tmp_path):
         os.setxattr(p, "user.xdg.origin.url", b"https://example.com/f.txt")
     except (OSError, AttributeError):
         pytest.skip("no user xattrs here")
-    assert hl.origin_urls(str(p)) == ["https://example.com/f.txt"]
+    assert system_tags.origin_urls(str(p)) == ["https://example.com/f.txt"]
 
 
 def test_safety_summary():
@@ -410,8 +412,8 @@ def test_hash_parsing_and_keys():
     k = hl.dht_key("sha1", s1)
     assert hl.is_key(k) and k != s1
     b32 = base64.b32encode(bytes.fromhex(s1)).decode()
-    assert hl.wayback_digest_to_hex(b32) == s1
-    assert hl.wayback_digest_to_hex("notbase32!") is None
+    assert wayback.wayback_digest_to_hex(b32) == s1
+    assert wayback.wayback_digest_to_hex("notbase32!") is None
     assert hl.parse_size("5G") == 5 << 30 and hl.parse_size("100MB") == 100 << 20 and hl.parse_size("12") == 12
 
 
@@ -572,7 +574,7 @@ def test_wayback_records(monkeypatch):
     ]
     with JSONServer(lambda path: rows) as s:
         monkeypatch.setenv("HASHLINKS_WAYBACK_CDX", s.url)
-        recs = list(hl.wayback_records("example.com/", limit=10))
+        recs = list(wayback.wayback_records("example.com/", limit=10))
         assert "matchType=prefix" in s.requests[0] and "collapse=digest" in s.requests[0]
     assert recs == [
         (
@@ -605,13 +607,13 @@ def test_commons_records_follow_continue(monkeypatch):
     monkeypatch.setattr(hl.time, "sleep", lambda s: None)
     with JSONServer(respond) as s:
         monkeypatch.setenv("HASHLINKS_COMMONS_API", s.url)
-        recs = list(hl.commons_records("Some files", limit=10))
+        recs = list(commons.commons_records("Some files", limit=10))
         assert "Category%3ASome+files" in s.requests[0]
     assert [r[1]["url"] for r in recs] == [f"https://upload.wikimedia.org/x/{i}.jpg" for i in (1, 2, 3)]
     assert all(r[1]["via"] == "commons" and r[0].startswith("sha1:") for r in recs)
     with JSONServer(respond) as s:
         monkeypatch.setenv("HASHLINKS_COMMONS_API", s.url)
-        assert len(list(hl.commons_records("Some files", limit=2))) == 2
+        assert len(list(commons.commons_records("Some files", limit=2))) == 2
 
 
 def test_cli_import_then_lookup(home, monkeypatch, tmp_path, capsys):
@@ -777,14 +779,16 @@ def test_download_history_firefox_and_chrome(tmp_path):
     (dl / "b.iso").write_bytes(b"bbbbbb")
     make_firefox(home, [("https://example.com/a.pdf", dl / "a.pdf", 4)])
     make_chrome(home, [(["https://example.org/get?id=1", "https://cdn.example.org/b.iso"], dl / "b.iso", 6)])
-    entries, counts = hl.download_history(str(home))
-    assert counts == {"firefox": 1, "chromium": 1}
+    ff, ch = firefox.Firefox(str(home)), chromium.Chromium(str(home))
+    entries = list(ff.read(next(ff.history_files()))) + list(ch.read(next(ch.history_files())))
     by = {os.path.basename(e["path"]): e for e in entries}
     assert by["a.pdf"]["url"] == "https://example.com/a.pdf" and by["a.pdf"]["size"] == 4
     assert by["a.pdf"]["path"] == str(dl / "a.pdf")
     assert by["b.iso"]["url"] == "https://cdn.example.org/b.iso"  # the last address in the redirect chain
+    assert ff.urls_for(str(dl / "a.pdf")) == ["https://example.com/a.pdf"]
+    assert ff.summary() == "firefox: read 1 download(s) from 1 history file(s)"
 
-    idx = hl.HistoryIndex(entries)
+    idx = hl.DownloadIndex(entries)
     assert idx.urls_for(str(dl / "a.pdf")) == ["https://example.com/a.pdf"]
     moved = tmp_path / "elsewhere"
     moved.mkdir()
@@ -799,7 +803,8 @@ def test_download_history_skips_unreadable(tmp_path):
     prof = home / ".mozilla" / "firefox" / "x"
     prof.mkdir(parents=True)
     (prof / "places.sqlite").write_bytes(b"not a database")
-    assert hl.download_history(str(home)) == ([], {})
+    ff = firefox.Firefox(str(home))
+    assert ff.urls_for(str(tmp_path / "x")) == [] and ff.summary() is None
 
 
 def test_cli_scan_uses_history_and_explains_nothing(home, web, capsys, tmp_path):
@@ -822,14 +827,14 @@ def test_cli_scan_uses_history_and_explains_nothing(home, web, capsys, tmp_path)
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(None, hl.main, ["scan", str(folder)])
             out = capsys.readouterr().out
-            assert "Read download history: 1 from Firefox-based browsers" in out
+            assert "firefox: read 1 download(s)" in out and "Found by: firefox (1)" in out
             assert "1 of 1 file(s) remember" in out and base + "/file.bin" in out and "--announce" in out
             boot = f"127.0.0.1:{nodes[0].port}"
             args = ["scan", str(folder), "--announce", "--bootstrap", boot, "--allow-private"]
             await loop.run_in_executor(None, hl.main, args)
             out = capsys.readouterr().out
             assert "Announced 1 checked link(s)" in out
-            await loop.run_in_executor(None, hl.main, ["scan", str(folder), "--no-history"])
+            await loop.run_in_executor(None, hl.main, ["scan", str(folder), "--skip", "firefox"])
             assert "0 of 1" in capsys.readouterr().out
         finally:
             await stop_all(nodes)
@@ -841,14 +846,14 @@ def test_cli_scan_uses_history_and_explains_nothing(home, web, capsys, tmp_path)
 
 
 def test_parse_remote():
-    assert hl.parse_remote("https://github.com/o/r.git") == ("github.com", "o/r")
-    assert hl.parse_remote("git@github.com:o/r.git\n") == ("github.com", "o/r")
-    assert hl.parse_remote("ssh://git@GitLab.com/group/sub/r") == ("gitlab.com", "group/sub/r")
-    assert hl.parse_remote("https://example.com/o/r.git") is None
-    assert hl.parse_remote("https://github.com/o") is None
-    assert hl.parse_remote("https://github.com/o/../r") is None
-    assert hl.parse_remote("C:\\repos\\r") is None
-    assert hl.parse_remote("/srv/git/r.git") is None
+    assert gitplugin.parse_remote("https://github.com/o/r.git") == ("github.com", "o/r")
+    assert gitplugin.parse_remote("git@github.com:o/r.git\n") == ("github.com", "o/r")
+    assert gitplugin.parse_remote("ssh://git@GitLab.com/group/sub/r") == ("gitlab.com", "group/sub/r")
+    assert gitplugin.parse_remote("https://example.com/o/r.git") is None
+    assert gitplugin.parse_remote("https://github.com/o") is None
+    assert gitplugin.parse_remote("https://github.com/o/../r") is None
+    assert gitplugin.parse_remote("C:\\repos\\r") is None
+    assert gitplugin.parse_remote("/srv/git/r.git") is None
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="git not installed")
@@ -879,7 +884,7 @@ def test_git_index(tmp_path):
     (repo / "edited.txt").write_text("v2")
     (repo / "new.txt").write_text("not committed")
 
-    idx = hl.GitIndex()
+    idx = gitplugin.Git()
     base = f"https://raw.githubusercontent.com/someone/thing/{commit}/"
     assert idx.urls_for(str(repo / "same.txt")) == [base + "same.txt"]
     assert idx.urls_for(str(repo / "sub dir" / "a b.bin")) == [base + "sub%20dir/a%20b.bin"]
@@ -890,6 +895,154 @@ def test_git_index(tmp_path):
     assert idx.urls_for(str(outside)) == []
 
     git("commit", "-qam", "two")  # unpushed: origin still points at the first commit
-    idx = hl.GitIndex()
+    idx = gitplugin.Git()
     assert idx.urls_for(str(repo / "edited.txt")) == []
     assert idx.urls_for(str(repo / "same.txt")) == [base + "same.txt"]
+
+
+# ---------------------------------------------------------------- plugins
+
+
+def test_builtin_plugins_load():
+    plugins = hl.load_plugins()
+    kinds = {n: c.kind for n, (c, _o) in plugins.items()}
+    assert kinds == {
+        "system-tags": "scan",
+        "firefox": "scan",
+        "chromium": "scan",
+        "git": "scan",
+        "software-heritage": "lookup",
+        "wayback": "import",
+        "commons": "import",
+    }
+    scans = [p.name for p in hl.chosen_plugins(plugins, "scan")]
+    assert scans == ["system-tags", "firefox", "chromium", "git"]
+    assert hl.chosen_plugins(plugins, "lookup") == []  # lookups ask outside services, so they're off by default
+    assert [p.name for p in hl.chosen_plugins(plugins, "lookup", use=["software-heritage"])] == ["software-heritage"]
+    assert [p.name for p in hl.chosen_plugins(plugins, "scan", skip=["git", "firefox"])] == ["system-tags", "chromium"]
+    with pytest.raises(SystemExit):
+        hl.chosen_plugins(plugins, "scan", use=["nope"])
+
+
+USER_PLUGIN = """
+from hashlinks import ScanPlugin, LookupPlugin, ImportPlugin
+
+class Notes(ScanPlugin):
+    name = "notes"
+    description = "addresses written next to each file in FILE.url"
+    def urls_for(self, path):
+        try:
+            with open(path + ".url") as f:
+                return [f.read().strip()]
+        except OSError:
+            return []
+
+class Mirror(LookupPlugin):
+    name = "mirror"
+    description = "a made-up mirror"
+    def urls_for_hashes(self, hashes, size):
+        return [BASE + "/file.bin", "https://user:pw@example.com/x", BASE + "/file.bin"]
+
+class Broken(ScanPlugin):
+    name = "broken"
+    description = "always fails"
+    def urls_for(self, path):
+        raise RuntimeError("oops")
+
+class List(ImportPlugin):
+    name = "list"
+    description = "a fixed list"
+    what = "anything"
+    def records(self, what, limit):
+        yield "sha256:" + "ab" * 32, {"url": "https://example.com/a", "size": 3}
+        yield "nonsense", {"url": "https://example.com/b"}
+        yield "sha1:" + "cd" * 20, {"url": "https://example.com/c?token=secret"}
+
+PLUGINS = [Notes, Mirror, Broken, List]
+"""
+
+
+def test_user_plugins(home, web, capsys, tmp_path, monkeypatch):
+    base, root = web
+    pdir = tmp_path / "home" / "plugins"
+    pdir.mkdir(parents=True)
+    (pdir / "mine.py").write_text(USER_PLUGIN.replace("BASE", repr(base)))
+    (pdir / "bad.py").write_text("raise ImportError('nope')")
+    (pdir / "clash.py").write_text(
+        "from hashlinks import ScanPlugin\n"
+        "class G(ScanPlugin):\n    name = 'git'\n    description = 'x'\nPLUGINS = [G]\n"
+    )
+    folder = tmp_path / "files"
+    folder.mkdir()
+    (folder / "file.bin").write_bytes((root / "file.bin").read_bytes())
+    (folder / "file.bin.url").write_text(base + "/file.bin")
+
+    hl.main(["plugins"])
+    cap = capsys.readouterr()
+    assert "notes (on) [" in cap.out and "mirror (off until --use)" in cap.out and "list\n" in cap.out
+    assert "Skipped plugin file" in cap.err and "bad.py" in cap.err
+    assert "Two plugins are named git" in cap.err
+
+    hl.main(["scan", str(folder), "--skip", "git"])
+    cap = capsys.readouterr()
+    assert "Found by: notes (1)" in cap.out and base + "/file.bin" in cap.out
+    assert cap.err.count("Plugin broken stopped working") == 1  # reported once, then left out
+
+    async def go():
+        nodes = await make_net(3)
+        try:
+            boot = f"127.0.0.1:{nodes[0].port}"
+            loop = asyncio.get_running_loop()
+            args = ["lookup", str(folder / "file.bin"), "--use", "mirror", "--bootstrap", boot, "--allow-private"]
+            await loop.run_in_executor(None, hl.main, args)
+            out = capsys.readouterr().out
+            assert out.count(base + "/file.bin") == 1 and "from mirror" in out and "user:pw" not in out
+            args = ["safe", str(folder), "--use", "mirror", "--min-sites", "1", "--bootstrap", boot, "--allow-private"]
+            await loop.run_in_executor(None, hl.main, args)
+            out = capsys.readouterr().out
+            assert "Safe to delete" in out and "file.bin  (confirmed on" in out
+            args = ["import", "list", "x", "--dry-run", "--bootstrap", boot]
+            await loop.run_in_executor(None, hl.main, args)
+            out = capsys.readouterr().out
+            assert "Found 1 file(s)" in out and "https://example.com/a" in out and "token" not in out
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+class SWHHandler(http.server.BaseHTTPRequestHandler):
+    known = "ab" * 32
+
+    def do_GET(self):
+        if self.path == f"/api/1/content/sha256:{self.known}/":
+            body = json.dumps({"data_url": "https://archive.softwareheritage.org/api/1/content/sha1:x/raw/"})
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body.encode())
+        elif "limit" in self.path or self.path.endswith(("cd" * 32) + "/"):
+            self.send_response(429)
+            self.end_headers()
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+def test_software_heritage(monkeypatch):
+    srv = http.server.HTTPServer(("127.0.0.1", 0), SWHHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("HASHLINKS_SWH_API", f"http://127.0.0.1:{srv.server_port}/api/1")
+        swh = software_heritage.SoftwareHeritage()
+        got = swh.urls_for_hashes({"sha256": "ab" * 32, "sha1": "00" * 20}, 3)
+        assert got == ["https://archive.softwareheritage.org/api/1/content/sha1:x/raw/"]
+        assert swh.urls_for_hashes({"sha256": "ef" * 32}, 3) == []
+        assert swh.summary() == "software-heritage: has 1 of 2 file(s) asked about"
+        assert swh.urls_for_hashes({"sha256": "cd" * 32}, 3) == []
+        assert swh.urls_for_hashes({"sha256": "ab" * 32}, 3) == []  # stopped asking after the limit
+        assert "limit" in swh.summary()
+    finally:
+        srv.shutdown()

@@ -6,7 +6,7 @@ let
 
   # Runs the working copy directly, so edits take effect without reinstalling.
   hashlinks = pkgs.writeShellScriptBin "hashlinks" ''
-    exec ${python}/bin/python3 ${toString ./hashlinks.py} "$@"
+    PYTHONPATH=${toString ./.} exec ${python}/bin/python3 -m hashlinks "$@"
   '';
 in
 pkgs.mkShell {

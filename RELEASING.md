@@ -21,7 +21,7 @@ The name `hashlinks` was free on PyPI on 2026-12-13.
    `hashlinks`, workflow `release.yml`, environment `pypi`.
 2. In GitHub, Settings, Environments, create an environment named `pypi`.
 3. Set the version in both `pyproject.toml` and `VERSION` in
-   `hashlinks.py`, move the CHANGELOG entry out of "unreleased", commit,
+   `hashlinks/__init__.py`, move the CHANGELOG entry out of "unreleased", commit,
    and push.
 4. Create a GitHub release with a tag like `v0.1.0`. The Release workflow
    builds the package and publishes it. After that, anyone can

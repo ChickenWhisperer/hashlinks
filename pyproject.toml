@@ -34,7 +34,7 @@ Issues = "https://github.com/ChickenWhisperer/hashlinks/issues"
 hashlinks = "hashlinks:main"
 
 [tool.setuptools]
-py-modules = ["hashlinks"]
+packages = ["hashlinks", "hashlinks.plugins"]
 
 [tool.ruff]
 line-length = 120

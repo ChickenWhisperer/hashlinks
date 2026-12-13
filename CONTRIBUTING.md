@@ -2,9 +2,10 @@
 
 Thanks for helping. A few things keep hashlinks easy to run anywhere:
 
-- **Standard library only.** hashlinks is one file that runs on any Python
-  3.10 or newer with nothing installed. New dependencies need a very good
-  reason.
+- **Standard library only.** hashlinks runs on any Python 3.10 or newer
+  with nothing installed. New dependencies need a very good reason. A new
+  source of links is usually best as a plugin (see PLUGINS.md), which can
+  have whatever dependencies it likes.
 - **The network suggests, your computer confirms.** Anything that decides a
   file is safe to delete must rest on a download the user's own computer
   checked, unless the user opts in to trusting others.

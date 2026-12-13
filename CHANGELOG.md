@@ -8,9 +8,11 @@ First public version.
   keyed by SHA-256, with SHA-1 for records imported from archive indexes.
 - `safe`: sorts a folder by which files have confirmed copies on other
   sites. Copies are confirmed by downloading them; nothing is deleted.
-- `lookup`, `add`, `scan` and `import` (Wayback Machine, Wikimedia Commons).
-  `scan` finds where files came from in their system tags, in Firefox and
-  Chrome-based browsers' download history, and in git checkouts.
+- `lookup`, `add`, `scan`, `import` and `plugins`.
+- Plugins that find links: scan plugins (`system-tags`, `firefox`,
+  `chromium`, `git`), lookup plugins (`software-heritage`, off by default)
+  and import plugins (`wayback`, `commons`). Others can be added as a file
+  in the plugin folder or as an installed package.
 - `node`: serves others, re-announces your links, checks whether it can be
   reached, and can confirm links in the background within a daily limit.
 - `--tor` for lookups and announcements; downloads never go through Tor.

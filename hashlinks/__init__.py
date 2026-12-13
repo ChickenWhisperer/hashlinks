@@ -17,23 +17,24 @@ Standard library only. Python 3.10+.
 
 import argparse
 import asyncio
-import base64
-import hashlib
 import glob
+import hashlib
+import importlib
+import importlib.metadata
+import importlib.util
 import ipaddress
 import json
 import os
-import plistlib
 import random
 import re
 import secrets
 import shutil
 import sqlite3
 import struct
-import subprocess
 import sys
 import tempfile
 import time
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -164,15 +165,6 @@ def distance(a_hex, b_hex):
 def bucket_index(own, other):
     d = distance(own, other)
     return d.bit_length() - 1 if d else -1
-
-
-def wayback_digest_to_hex(d):
-    """The Wayback Machine and Common Crawl give SHA-1 in base32."""
-    try:
-        raw = base64.b32decode(d.strip().upper())
-    except Exception:
-        return None
-    return raw.hex() if len(raw) == 20 else None
 
 
 # ---------------------------------------------------------------- links
@@ -309,96 +301,68 @@ def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30):
     return CheckResult(True, "matches", nbytes=got)
 
 
-# ---------------------------------------------------------------- where files came from
+# ---------------------------------------------------------------- plugins
+#
+# Plugins find links. Every link a plugin returns goes through the same checks
+# as links typed by hand: addresses carrying passwords, access codes or private
+# hosts are refused, and nothing counts as a copy until it's been downloaded
+# and its hash matches.
 
 
-def origin_urls(path):
-    """Addresses the operating system recorded for where a file was downloaded from."""
-    urls = []
-    if hasattr(os, "getxattr"):  # Linux: Chrome and others set this
-        try:
-            urls.append(os.getxattr(path, "user.xdg.origin.url").decode("utf-8", "replace"))
-        except OSError:
-            pass
-    if sys.platform == "darwin":  # macOS "Where from"
-        try:
-            out = subprocess.run(
-                ["xattr", "-px", "com.apple.metadata:kMDItemWhereFroms", path],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            if out.returncode == 0:
-                data = plistlib.loads(bytes.fromhex("".join(out.stdout.split())))
-                urls.extend(u for u in data if isinstance(u, str))
-        except Exception:
-            pass
-    if os.name == "nt":  # Windows "Mark of the Web"
-        try:
-            with open(path + ":Zone.Identifier", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    if line.startswith("HostUrl="):
-                        urls.append(line.split("=", 1)[1].strip())
-        except OSError:
-            pass
-    seen, out = set(), []
-    for u in urls:
-        if u and u not in seen and u != "about:internet":
-            seen.add(u)
-            out.append(u)
-    return out
+class Plugin:
+    """Base class for every plugin. Give each one a short unique name and a one-line description."""
+
+    kind = ""
+    name = ""
+    description = ""
+    default = True  # runs unless someone passes --skip NAME
+
+    def summary(self):
+        """One optional line printed after the command finishes, like "read 120 downloads"."""
+        return None
 
 
-# Where browsers keep download history, relative to the home folder (Linux, Flatpak, Snap, macOS).
-FIREFOX_ROOTS = [
-    ".mozilla/firefox",
-    ".librewolf",
-    ".floorp",
-    ".waterfox",
-    ".var/app/org.mozilla.firefox/.mozilla/firefox",
-    ".var/app/io.gitlab.librewolf-community/.librewolf",
-    "snap/firefox/common/.mozilla/firefox",
-    "Library/Application Support/Firefox/Profiles",
-    "Library/Application Support/librewolf/Profiles",
-]
-CHROMIUM_ROOTS = [
-    ".config/google-chrome",
-    ".config/chromium",
-    ".config/BraveSoftware/Brave-Browser",
-    ".config/microsoft-edge",
-    ".config/vivaldi",
-    ".var/app/com.google.Chrome/config/google-chrome",
-    ".var/app/org.chromium.Chromium/config/chromium",
-    ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser",
-    ".var/app/com.microsoft.Edge/config/microsoft-edge",
-    "snap/chromium/common/chromium",
-    "Library/Application Support/Google/Chrome",
-    "Library/Application Support/Chromium",
-    "Library/Application Support/BraveSoftware/Brave-Browser",
-    "Library/Application Support/Microsoft Edge",
-]
+class ScanPlugin(Plugin):
+    """Finds where a file on this computer was downloaded from. Used by `scan`.
+
+    It runs on this computer. Whatever it returns is only a guess until `scan --announce`
+    downloads it and finds the same hash."""
+
+    kind = "scan"
+
+    def urls_for(self, path):
+        """Addresses this file may have come from."""
+        return []
 
 
-def history_databases(home=None):
-    """(kind, path) for every browser profile's history found on this computer."""
-    home = home or os.path.expanduser("~")
-    found = []
-    roots = [("firefox", os.path.join(home, r)) for r in FIREFOX_ROOTS]
-    roots += [("chromium", os.path.join(home, r)) for r in CHROMIUM_ROOTS]
-    if home == os.path.expanduser("~") and os.name == "nt":
-        appdata, local = os.environ.get("APPDATA", ""), os.environ.get("LOCALAPPDATA", "")
-        roots.append(("firefox", os.path.join(appdata, "Mozilla", "Firefox", "Profiles")))
-        for sub in (("Google", "Chrome"), ("Chromium",), ("BraveSoftware", "Brave-Browser"), ("Microsoft", "Edge")):
-            roots.append(("chromium", os.path.join(local, *sub, "User Data")))
-    for kind, root in roots:
-        name = "places.sqlite" if kind == "firefox" else "History"
-        for path in sorted(glob.glob(os.path.join(glob.escape(root), "*", name))):
-            found.append((kind, path))
-    return found
+class LookupPlugin(Plugin):
+    """Asks an outside service whether it has a file, by hash. Used by `lookup` and `safe`.
+
+    Off unless someone passes --use NAME, because it tells that service the hashes of their files."""
+
+    kind = "lookup"
+    default = False
+
+    def urls_for_hashes(self, hashes, size):
+        """Addresses for the file with these hashes ({"sha256": hex, "sha1": hex}; either may be missing).
+
+        size is in bytes, or None when only a hash is known."""
+        return []
 
 
-def _read_copy(path, query):
-    """Run a query on a copy of a browser database, so a running browser's lock doesn't matter."""
+class ImportPlugin(Plugin):
+    """Lists files from a public index that publishes their hashes. Used by `import NAME WHAT`."""
+
+    kind = "import"
+    what = "what to import"  # help text for the WHAT argument
+
+    def records(self, what, limit):
+        """Yield ("sha256:hex" or "sha1:hex", {"url": ..., "size": bytes or None}) for up to limit files."""
+        yield from ()
+
+
+def read_sqlite_copy(path, query):
+    """Run a query on a copy of an SQLite file, so a program that has it open and locked doesn't matter."""
     with tempfile.TemporaryDirectory() as tmp:
         dst = os.path.join(tmp, "db")
         shutil.copyfile(path, dst)
@@ -411,67 +375,21 @@ def _read_copy(path, query):
             con.close()
 
 
-def _file_uri_to_path(uri):
+def file_uri_to_path(uri):
     p = urllib.parse.urlsplit(uri)
     if p.scheme != "file":
         return None
     return urllib.request.url2pathname(p.path)
 
 
-FIREFOX_DOWNLOADS = """
-    SELECT p.url, a.content,
-           (SELECT m.content FROM moz_annos m JOIN moz_anno_attributes mn ON mn.id = m.anno_attribute_id
-             WHERE m.place_id = p.id AND mn.name = 'downloads/metaData')
-      FROM moz_annos a
-      JOIN moz_anno_attributes n ON n.id = a.anno_attribute_id
-      JOIN moz_places p ON p.id = a.place_id
-     WHERE n.name = 'downloads/destinationFileURI'
-"""
-CHROMIUM_DOWNLOADS = """
-    SELECT d.target_path, d.total_bytes,
-           (SELECT u.url FROM downloads_url_chains u WHERE u.id = d.id ORDER BY u.chain_index DESC LIMIT 1)
-      FROM downloads d
-"""
-
-
-def download_history(home=None):
-    """Downloads that browsers remember: a list of {"path", "size", "url"}, and a count per browser kind.
-
-    Read from copies of the browsers' own history files. Nothing leaves the computer."""
-    entries, counts = [], {}
-    for kind, db in history_databases(home):
-        try:
-            if kind == "firefox":
-                for url, dest, meta in _read_copy(db, FIREFOX_DOWNLOADS):
-                    size = None
-                    try:
-                        size = json.loads(meta).get("fileSize") if meta else None
-                    except (ValueError, AttributeError):
-                        pass
-                    path = _file_uri_to_path(dest or "")
-                    if url and path:
-                        entries.append({"path": path, "size": size if isinstance(size, int) else None, "url": url})
-                        counts[kind] = counts.get(kind, 0) + 1
-            else:
-                for path, size, url in _read_copy(db, CHROMIUM_DOWNLOADS):
-                    if url and path:
-                        entries.append(
-                            {"path": path, "size": size if isinstance(size, int) and size > 0 else None, "url": url}
-                        )
-                        counts[kind] = counts.get(kind, 0) + 1
-        except (OSError, sqlite3.Error):
-            continue  # a profile we can't read is skipped
-    return entries, counts
-
-
-class HistoryIndex:
+class DownloadIndex:
     """Find a file's download address by its current path, or by name and size if it was moved."""
 
     def __init__(self, entries):
         self.by_path, self.by_name_size = {}, {}
         for e in entries:
             self.by_path.setdefault(os.path.realpath(e["path"]), []).append(e["url"])
-            if e["size"] is not None:
+            if e.get("size") is not None:
                 key = (os.path.basename(e["path"]), e["size"])
                 self.by_name_size.setdefault(key, []).append(e["url"])
 
@@ -485,104 +403,139 @@ class HistoryIndex:
             return []
 
 
-# Where a public git host serves one file of one commit, unchanged.
-GIT_RAW = {
-    "github.com": "https://raw.githubusercontent.com/{repo}/{commit}/{path}",
-    "gitlab.com": "https://gitlab.com/{repo}/-/raw/{commit}/{path}",
-    "codeberg.org": "https://codeberg.org/{repo}/raw/commit/{commit}/{path}",
-    "bitbucket.org": "https://bitbucket.org/{repo}/raw/{commit}/{path}",
-}
+class DownloadHistoryPlugin(ScanPlugin):
+    """A ScanPlugin for a program that keeps a list of its downloads, like a browser.
 
+    Subclasses give history_files() and read(file), which yields {"path", "size", "url"}
+    for each download. The files are read once, on first use."""
 
-def parse_remote(url):
-    """(host, "owner/repo") for a git remote on a host in GIT_RAW, else None."""
-    url = url.strip()
-    m = re.match(r"^(?:[\w.+-]+@)?([\w.-]+):(.+)$", url)
-    if m and "://" not in url:  # scp-like: git@github.com:owner/repo.git
-        host, path = m.group(1), m.group(2)
-    else:
-        u = urllib.parse.urlsplit(url)
-        if u.scheme not in ("https", "http", "ssh", "git"):
-            return None
-        host, path = u.hostname or "", u.path
-    path = path.strip("/").removesuffix(".git")
-    parts = path.split("/")
-    if host.lower() not in GIT_RAW or len(parts) < 2 or any(x in ("", ".", "..") for x in parts):
-        return None
-    return host.lower(), path
+    def __init__(self, home=None):
+        self.home = home or os.path.expanduser("~")
+        self.index, self.files, self.count = None, 0, 0
 
+    def history_files(self):
+        return []
 
-class GitIndex:
-    """Download addresses for files in git checkouts that match a commit already on a public host.
+    def read(self, history_file):
+        return []
 
-    Only files identical to the upstream commit are listed; local edits and unpushed commits are left out.
-    """
-
-    def __init__(self):
-        self.git = shutil.which("git")
-        self.roots = {}  # folder -> repo root, or None
-        self.repos = {}  # repo root -> {file path: url}
-
-    def _run(self, root, *args):
-        cmd = [self.git, "-c", "core.fsmonitor=false", "-c", "core.quotepath=off", "-C", root, *args]
-        return subprocess.run(cmd, capture_output=True, timeout=120, check=True).stdout
-
-    def _root(self, folder):
-        seen = []
-        while folder not in self.roots:
-            seen.append(folder)
-            if os.path.exists(os.path.join(folder, ".git")):
-                self.roots[folder] = folder
-                break
-            parent = os.path.dirname(folder)
-            if parent == folder:
-                self.roots[folder] = None
-                break
-            folder = parent
-        root = self.roots[folder]
-        for f in seen:
-            self.roots[f] = root
-        return root
-
-    def _load(self, root):
-        out = {}
-        try:
-            parsed = parse_remote(self._run(root, "config", "--get", "remote.origin.url").decode())
-            if not parsed:
-                return out
-            commit = None
-            for ref in ("@{upstream}", "refs/remotes/origin/HEAD"):
-                try:
-                    commit = self._run(root, "rev-parse", "--verify", "-q", ref + "^{commit}").decode().strip()
-                    break
-                except subprocess.CalledProcessError:
-                    continue
-            if not commit:
-                return out
-            files = self._run(root, "ls-tree", "-r", "-z", "--name-only", commit).split(b"\0")
-            changed = set(self._run(root, "diff", "--no-ext-diff", "--name-only", "-z", commit).split(b"\0"))
-            template = GIT_RAW[parsed[0]]
-            for f in files:
-                if not f or f in changed:
-                    continue
-                rel = os.fsdecode(f)
-                key = os.path.normcase(os.path.join(root, *rel.split("/")))
-                out[key] = template.format(repo=parsed[1], commit=commit, path=urllib.parse.quote(rel))
-        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
-            pass
-        return out
+    def _load(self):
+        entries = []
+        for f in self.history_files():
+            try:
+                got = list(self.read(f))
+            except (OSError, ValueError, sqlite3.Error):
+                continue  # one we can't read is skipped
+            self.files += 1
+            entries += got
+        self.count = len(entries)
+        self.index = DownloadIndex(entries)
 
     def urls_for(self, path):
-        if not self.git:
-            return []
-        path = os.path.realpath(path)
-        root = self._root(os.path.dirname(path))
-        if root is None:
-            return []
-        if root not in self.repos:
-            self.repos[root] = self._load(root)
-        url = self.repos[root].get(os.path.normcase(path))
-        return [url] if url else []
+        if self.index is None:
+            self._load()
+        return self.index.urls_for(path)
+
+    def summary(self):
+        if self.files:
+            return f"{self.name}: read {self.count} download(s) from {self.files} history file(s)"
+        return None
+
+
+BUILTIN_PLUGINS = ["system_tags", "firefox", "chromium", "git", "software_heritage", "wayback", "commons"]
+ENTRY_POINT_GROUP = "hashlinks.plugins"
+
+
+def plugin_dir():
+    """The folder where .py plugin files are picked up."""
+    if os.environ.get("HASHLINKS_PLUGIN_DIR"):
+        return os.environ["HASHLINKS_PLUGIN_DIR"]
+    if os.environ.get("HASHLINKS_HOME"):
+        return os.path.join(os.environ["HASHLINKS_HOME"], "plugins")
+    base = os.environ.get("XDG_CONFIG_HOME") or (os.name == "nt" and os.environ.get("APPDATA"))
+    return os.path.join(base or os.path.expanduser("~/.config"), "hashlinks", "plugins")
+
+
+def _warn(msg):
+    print(msg, file=sys.stderr)
+
+
+def load_plugins(warn=_warn):
+    """Every plugin by name -> (class, where it came from).
+
+    Built-in ones first, then installed packages that list a module or class under the
+    "hashlinks.plugins" entry point group, then .py files in plugin_dir(). A module lists
+    its plugin classes in PLUGINS."""
+    found = []
+    for mod_name in BUILTIN_PLUGINS:
+        mod = importlib.import_module(f"hashlinks.plugins.{mod_name}")
+        found += [(c, "built-in") for c in mod.PLUGINS]
+    try:
+        eps = list(importlib.metadata.entry_points(group=ENTRY_POINT_GROUP))
+    except Exception:
+        eps = []
+    for ep in eps:
+        try:
+            obj = ep.load()
+            classes = obj.PLUGINS if isinstance(obj, types.ModuleType) else [obj]
+            found += [(c, f"package {ep.value}") for c in classes]
+        except Exception as e:
+            warn(f"Skipped plugin {ep.value}: {e}")
+    folder = plugin_dir()
+    for path in sorted(glob.glob(os.path.join(glob.escape(folder), "*.py"))):
+        stem = os.path.splitext(os.path.basename(path))[0]
+        try:
+            spec = importlib.util.spec_from_file_location(f"hashlinks_user_plugins.{stem}", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            found += [(c, path) for c in mod.PLUGINS]
+        except Exception as e:
+            warn(f"Skipped plugin file {path}: {e}")
+    plugins = {}
+    for cls, origin in found:
+        ok = isinstance(cls, type) and issubclass(cls, (ScanPlugin, LookupPlugin, ImportPlugin))
+        if not ok or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", getattr(cls, "name", "") or ""):
+            warn(f"Skipped a plugin from {origin}: it needs to subclass ScanPlugin, LookupPlugin or ImportPlugin")
+            warn("  and have a name of lower-case letters, digits and dashes")
+            continue
+        if cls.name in plugins:
+            warn(f"Two plugins are named {cls.name}; using the one from {plugins[cls.name][1]}, not {origin}")
+            continue
+        plugins[cls.name] = (cls, origin)
+    return plugins
+
+
+def chosen_plugins(plugins, kind, use=(), skip=(), warn=_warn):
+    """Start the plugins of one kind that are on by default or named with --use, minus --skip."""
+    unknown = [n for n in [*use, *skip] if n not in plugins]
+    if unknown:
+        sys.exit(f"No plugin named {', '.join(unknown)}. `hashlinks plugins` lists them.")
+    out = []
+    for name, (cls, _origin) in plugins.items():
+        if cls.kind != kind or name in skip or not (cls.default or name in use):
+            continue
+        try:
+            out.append(cls())
+        except Exception as e:
+            warn(f"Plugin {name} didn't start: {e}")
+    return out
+
+
+def call_plugin(plugin, method, *args, warn=_warn):
+    """Run a plugin method; a plugin that breaks is reported once and then left out."""
+    if getattr(plugin, "_broken", False):
+        return None
+    try:
+        return getattr(plugin, method)(*args)
+    except Exception as e:
+        plugin._broken = True
+        warn(f"Plugin {plugin.name} stopped working: {type(e).__name__}: {e}")
+        return None
+
+
+def plugin_urls(plugin, method, *args):
+    got = call_plugin(plugin, method, *args) or []
+    return [u for u in got if isinstance(u, str) and u]
 
 
 def walk_files(folder, min_size=0):
@@ -1216,73 +1169,11 @@ class Node:
 # ---------------------------------------------------------------- importing from public archives
 
 
-def _get_json(url, timeout=60):
+def get_json(url, timeout=60):
+    """Fetch and parse JSON with hashlinks' user agent. For plugins too."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
-
-
-def wayback_records(url_prefix, limit=1000):
-    """Captures of a site or folder from the Wayback Machine's index, each with its own SHA-1.
-
-    Yields ("sha1:hex", link) where link opens the archived copy exactly as captured.
-    """
-    base = os.environ.get("HASHLINKS_WAYBACK_CDX", "https://web.archive.org/cdx/search/cdx")
-    q = urllib.parse.urlencode(
-        {
-            "url": url_prefix,
-            "matchType": "prefix",
-            "output": "json",
-            "fl": "timestamp,original,digest,mimetype",
-            "filter": "statuscode:200",
-            "collapse": "digest",
-            "limit": str(limit),
-        }
-    )
-    rows = _get_json(f"{base}?{q}")
-    if not rows:
-        return
-    header = rows[0]
-    for row in rows[1:]:
-        r = dict(zip(header, row, strict=False))
-        hx = wayback_digest_to_hex(r.get("digest", ""))
-        if not hx or (r.get("mimetype") or "").startswith("text/html"):
-            continue  # web pages change too often to be useful here; files are the point
-        link = f"https://web.archive.org/web/{r['timestamp']}id_/{r['original']}"
-        if not link_problem(link):
-            yield f"sha1:{hx}", {"url": link, "via": "wayback"}
-
-
-def commons_records(category, limit=1000):
-    """Files in a Wikimedia Commons category, each with the SHA-1 and size Commons publishes."""
-    base = os.environ.get("HASHLINKS_COMMONS_API", "https://commons.wikimedia.org/w/api.php")
-    title = category if category.lower().startswith("category:") else f"Category:{category}"
-    params = {
-        "action": "query",
-        "format": "json",
-        "generator": "categorymembers",
-        "gcmtitle": title,
-        "gcmtype": "file",
-        "gcmlimit": "50",
-        "prop": "imageinfo",
-        "iiprop": "sha1|url|size",
-    }
-    n = 0
-    while n < limit:
-        data = _get_json(f"{base}?{urllib.parse.urlencode(params)}")
-        for page in ((data.get("query") or {}).get("pages") or {}).values():
-            for info in page.get("imageinfo") or []:
-                hx, url, size = info.get("sha1"), info.get("url"), info.get("size")
-                if is_hex(hx, 40) and url and not link_problem(url):
-                    yield f"sha1:{hx}", {"url": url, "size": size if isinstance(size, int) else None, "via": "commons"}
-                    n += 1
-                    if n >= limit:
-                        return
-        cont = data.get("continue")
-        if not cont:
-            return
-        params.update(cont)
-        time.sleep(1)  # be polite
 
 
 # ---------------------------------------------------------------- command line
@@ -1384,12 +1275,28 @@ async def cmd_add(args):
     print("Links fade after a day unless a running node announces them again (hashlinks node).")
 
 
+async def lookup_plugin_links(lookups, hashes, size, known=(), allow_private=False):
+    """Links from lookup plugins that aren't already among known, in the same form the network gives."""
+    seen = {lk["url"] for lk in known}
+    out = []
+    loop = asyncio.get_running_loop()
+    for lp in lookups:
+        urls = await loop.run_in_executor(None, plugin_urls, lp, "urls_for_hashes", hashes, size)
+        for u in urls:
+            if u not in seen and not link_problem(u, allow_private):
+                seen.add(u)
+                out.append({"url": u, "checked": None, "holders": 0, "via": lp.name, "size": size})
+    return out
+
+
 async def cmd_lookup(args):
     db = LocalDB()
+    lookups = chosen_plugins(args.plugins, "lookup", args.use, args.skip)
     node = await client_node(args, db)
     for target in args.target:
         hashes, size, path = resolve_target(target)
         links = await node.lookup_file(hashes)
+        links += await lookup_plugin_links(lookups, hashes, size, links, args.allow_private)
         print(f"{path or target}")
         if args.check and size is not None:
             for lk in links:
@@ -1403,49 +1310,48 @@ async def cmd_lookup(args):
             continue
         for lk in links:
             state = f"checked {fmt_time(lk['checked'])}" if lk.get("checked") else "unchecked"
-            extra = [state, f"held by {lk['holders']} node(s)"]
+            extra = [state] + ([f"held by {lk['holders']} node(s)"] if lk.get("holders") else [])
             if lk.get("via"):
                 extra.append(f"from {lk['via']}")
             note = f" ({lk['note']})" if lk.get("note") else ""
             print(f"  {lk['url']}  [{', '.join(extra)}]{note}")
         n, sites = safety_summary(links)
         print(f"  {n} checked link(s) on {sites} site(s)")
-
-
-SCAN_EMPTY_HINT = """\
-Files can remember where they came from in three ways:
-  - Chrome-based browsers on Linux tag each download (Firefox doesn't).
-    `wget --xattr` and `curl --xattr` tag files too.
-  - Firefox, Chrome, Brave, Edge and others keep a download history,
-    which this command reads (it found none of these files in it).
-  - Files in a git checkout from GitHub, GitLab, Codeberg or Bitbucket,
-    unchanged since a commit that's on the host.
-You can still add links yourself: hashlinks add FILE URL"""
+    for lp in lookups:
+        line = call_plugin(lp, "summary")
+        if line:
+            print(line)
 
 
 async def cmd_scan(args):
     db = LocalDB()
-    history, counts = ([], {}) if args.no_history else download_history()
-    if counts:
-        names = {"firefox": "Firefox-based", "chromium": "Chrome-based"}
-        print("Read download history: " + ", ".join(f"{n} from {names[k]} browsers" for k, n in counts.items()))
-    index = HistoryIndex(history)
-    gitindex = None if args.no_git else GitIndex()
-    found, scanned, from_git = [], 0, 0
+    sources = chosen_plugins(args.plugins, "scan", args.use, args.skip)
+    found, scanned, by_plugin = [], 0, {}
     for p in walk_files(args.folder):
         scanned += 1
-        git_urls = gitindex.urls_for(p) if gitindex else []
-        urls = list(dict.fromkeys(origin_urls(p) + index.urls_for(p) + git_urls))
+        urls = []
+        for src in sources:
+            got = plugin_urls(src, "urls_for", p)
+            if got:
+                by_plugin[src.name] = by_plugin.get(src.name, 0) + 1
+                urls += got
+        urls = list(dict.fromkeys(urls))
         if urls:
             found.append((p, urls))
-            from_git += bool(git_urls)
     print(f"{len(found)} of {scanned} file(s) remember where they were downloaded from.")
-    if from_git:
-        print(f"{from_git} of those are in git checkouts and can be fetched from the git host.")
+    if by_plugin:
+        print("Found by: " + ", ".join(f"{name} ({n})" for name, n in by_plugin.items()))
+    for src in sources:
+        line = call_plugin(src, "summary")
+        if line:
+            print(line)
     for p, urls in found:
         print(f"{p}\n  " + "\n  ".join(urls))
     if not found:
-        print(SCAN_EMPTY_HINT)
+        print("Looked with these plugins:")
+        for src in sources:
+            print(f"  {src.name}: {src.description}")
+        print("`hashlinks plugins` lists them all. You can still add links yourself: hashlinks add FILE URL")
         return
     if not args.announce:
         print("Add --announce to check these addresses and share the ones that still match.")
@@ -1468,7 +1374,17 @@ async def cmd_scan(args):
 
 
 async def safe_report(
-    node, db, files, min_sites=2, recheck_days=30, budget=5 << 30, trust_others=False, max_check=1 << 30, out=print
+    node,
+    db,
+    files,
+    min_sites=2,
+    recheck_days=30,
+    budget=5 << 30,
+    trust_others=False,
+    max_check=1 << 30,
+    out=print,
+    lookups=(),
+    allow_private=False,
 ):
     """Sort files by how safely they could be deleted. Nothing is ever deleted."""
     groups = {"safe": [], "some": [], "none": [], "skipped": []}
@@ -1482,6 +1398,7 @@ async def safe_report(
             continue
         label = "sha256:" + hashes["sha256"]
         links = await node.lookup_file(hashes)
+        links += await lookup_plugin_links(lookups, hashes, size, links, allow_private)
         confirmed, others, unchecked, budget_hit = set(), set(), 0, False
         # archives first, then links someone checked recently
         links.sort(key=lambda lk: (not is_archive(lk["url"]), -(lk["checked"] or 0)))
@@ -1547,12 +1464,17 @@ async def safe_report(
         out(f"\nNot sorted: {len(groups['skipped'])} file(s)")
         for path, why in groups["skipped"]:
             out(f"  {path}: {why}")
+    for lp in lookups:
+        line = call_plugin(lp, "summary")
+        if line:
+            out(line)
     out(f"\nDownloaded {fmt_size(spent)} to confirm copies. Nothing was deleted.")
     return groups
 
 
 async def cmd_safe(args):
     db = LocalDB()
+    lookups = chosen_plugins(args.plugins, "lookup", args.use, args.skip)
     node = await client_node(args, db)
     files = list(walk_files(args.folder, min_size=args.min_size))
     print(f"Checking {len(files)} file(s) in {args.folder}")
@@ -1565,14 +1487,29 @@ async def cmd_safe(args):
         budget=args.max_download,
         trust_others=args.trust_others,
         max_check=args.max_check,
+        lookups=lookups,
+        allow_private=args.allow_private,
     )
 
 
 async def cmd_import(args):
     db = LocalDB()
-    source = {"wayback": wayback_records, "commons": commons_records}[args.source]
+    plugin = args.plugins[args.source][0]()
     loop = asyncio.get_running_loop()
-    records = await loop.run_in_executor(None, lambda: list(source(args.what, limit=args.limit)))
+    raw = await loop.run_in_executor(None, lambda: list(plugin.records(args.what, args.limit))[: args.limit])
+    records = []
+    for label, link in raw:
+        parsed = parse_hash(label) if isinstance(label, str) and ":" in label else None
+        url = link.get("url") if isinstance(link, dict) else None
+        if not parsed or not isinstance(url, str) or link_problem(url):
+            continue
+        size = link.get("size")
+        records.append(
+            (
+                f"{parsed[0]}:{parsed[1]}",
+                {"url": url, "size": size if isinstance(size, int) else None, "via": plugin.name},
+            )
+        )
     print(f"Found {len(records)} file(s) with a published hash.")
     if not records or args.dry_run:
         for label, link in records[:20]:
@@ -1592,6 +1529,20 @@ async def cmd_import(args):
             print(f"  announced {done} of {len(grouped)}")
     print(f"Announced {len(records)} link(s) for {len(grouped)} file(s).")
     print("They count as unchecked until someone downloads and confirms them.")
+
+
+async def cmd_plugins(args):
+    by_kind = {"scan": "scan", "lookup": "lookup and safe", "import": "import"}
+    for kind, used_by in by_kind.items():
+        names = [(n, c, o) for n, (c, o) in args.plugins.items() if c.kind == kind]
+        if not names:
+            continue
+        print(f"\nUsed by {used_by}:")
+        for name, cls, origin in names:
+            state = "" if kind == "import" else (" (on)" if cls.default else " (off until --use)")
+            where = "" if origin == "built-in" else f" [{origin}]"
+            print(f"  {name}{state}{where}\n      {cls.description}")
+    print(f"\nPlugin files are read from {plugin_dir()}")
 
 
 async def cmd_node(args):
@@ -1626,6 +1577,7 @@ async def cmd_node(args):
 
 
 def main(argv=None):
+    plugins = load_plugins()
     ap = argparse.ArgumentParser(prog="hashlinks", description=__doc__.split("\n\n")[0])
     ap.add_argument("--version", action="version", version=VERSION)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1650,6 +1602,10 @@ def main(argv=None):
         )
         p.add_argument("--allow-private", action="store_true", help=argparse.SUPPRESS)
 
+    def choose(p, kind):
+        p.add_argument("--use", action="append", default=[], metavar="PLUGIN", help=f"turn on a {kind} plugin")
+        p.add_argument("--skip", action="append", default=[], metavar="PLUGIN", help=f"turn off a {kind} plugin")
+
     p = sub.add_parser("add", help="check links for a file and announce them")
     p.add_argument("file")
     p.add_argument("url", nargs="+")
@@ -1657,12 +1613,12 @@ def main(argv=None):
     p = sub.add_parser("lookup", help="find where files can be downloaded")
     p.add_argument("target", nargs="+", help="files, or hashes (sha256:..., sha1:... or bare hex)")
     p.add_argument("--check", action="store_true", help="download each link now and confirm it")
+    choose(p, "lookup")
     net(p)
     p = sub.add_parser("scan", help="list files that remember where they were downloaded from")
     p.add_argument("folder")
     p.add_argument("--announce", action="store_true", help="check those addresses and announce the ones that match")
-    p.add_argument("--no-history", action="store_true", help="don't read browsers' download history")
-    p.add_argument("--no-git", action="store_true", help="don't look at git checkouts")
+    choose(p, "scan")
     net(p)
     p = sub.add_parser("safe", help="sort a folder by which files have confirmed copies elsewhere")
     p.add_argument("folder")
@@ -1681,10 +1637,12 @@ def main(argv=None):
         action="store_true",
         help="also count links other people checked, when you can't download them yourself",
     )
+    choose(p, "lookup")
     net(p)
     p = sub.add_parser("import", help="announce files from a public archive's own index")
-    p.add_argument("source", choices=["wayback", "commons"])
-    p.add_argument("what", help="wayback: a site or folder address; commons: a category name")
+    importers = {n: c for n, (c, _o) in plugins.items() if c.kind == "import"}
+    p.add_argument("source", choices=list(importers), metavar="PLUGIN", help=", ".join(importers))
+    p.add_argument("what", help="; ".join(f"{n}: {c.what}" for n, c in importers.items()))
     p.add_argument("--limit", type=int, default=1000)
     p.add_argument("--dry-run", action="store_true", help="show what would be announced")
     net(p)
@@ -1701,7 +1659,10 @@ def main(argv=None):
     )
     p.add_argument("--allow-private", action="store_true", help=argparse.SUPPRESS)
 
+    p = sub.add_parser("plugins", help="list the plugins that find links")
+
     args = ap.parse_args(argv)
+    args.plugins = plugins
     fn = {
         "add": cmd_add,
         "lookup": cmd_lookup,
@@ -1709,6 +1670,7 @@ def main(argv=None):
         "safe": cmd_safe,
         "import": cmd_import,
         "node": cmd_node,
+        "plugins": cmd_plugins,
     }[args.cmd]
     try:
         asyncio.run(fn(args))
