@@ -155,8 +155,8 @@ downloaded at all.
 
 ## Limits
 
-- There's no network until someone runs a first node at a fixed address
-  and lists it in `hashlinks/nodes.txt`.
+- The network is new and small, so most files have no known links yet.
+  It gets more useful as more people announce what they know.
 - Someone running many fake nodes could hide or flood a hash. Confirming
   copies yourself (the default in `safe`) means a fake link costs you a
   wasted download, not a lost file.
