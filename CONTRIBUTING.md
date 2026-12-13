@@ -18,6 +18,7 @@ Thanks for helping. A few things keep hashlinks easy to run anywhere:
 
     python3 -m venv .venv && . .venv/bin/activate
     pip install -e '.[test]' ruff
+    # or, with Nix: nix-shell
     pytest
     ruff check . && ruff format --check .
 

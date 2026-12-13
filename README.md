@@ -27,6 +27,7 @@ One Python file, standard library only, Python 3.10 or newer.
     pip install hashlinks    # once it's on PyPI
     pip install .            # from a copy of this repository
     python3 hashlinks.py --help   # or run the file directly, nothing to install
+    nix-shell                     # on Nix: a shell with `hashlinks`, pytest and ruff
 
 ## Commands
 
