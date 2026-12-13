@@ -24,7 +24,8 @@ def run(coro):
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HASHLINKS_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("HOME", str(tmp_path / "userhome"))  # no real browser history in tests
+    for var in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):  # no real browser history in tests
+        monkeypatch.setenv(var, str(tmp_path / "userhome"))
     return tmp_path
 
 
@@ -744,7 +745,7 @@ def make_firefox(home, downloads):
     """)
     for i, (url, path, size) in enumerate(downloads, 1):
         con.execute("INSERT INTO moz_places VALUES (?, ?)", (i, url))
-        con.execute("INSERT INTO moz_annos VALUES (NULL, ?, 1, ?)", (i, "file://" + str(path).replace(" ", "%20")))
+        con.execute("INSERT INTO moz_annos VALUES (NULL, ?, 1, ?)", (i, path.as_uri()))
         con.execute("INSERT INTO moz_annos VALUES (NULL, ?, 2, ?)", (i, json.dumps({"state": 1, "fileSize": size})))
     con.commit()
     con.close()
