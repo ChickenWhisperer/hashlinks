@@ -1275,6 +1275,15 @@ async def client_node(args, db):
     return node
 
 
+def target_problem(s):
+    """Why s can't be looked up, or None if it's a file or a hash."""
+    if os.path.isfile(s) or parse_hash(s):
+        return None
+    if os.path.isdir(s):
+        return "a folder; give the files in it, or use scan or safe for a folder"
+    return "neither a file nor a SHA-256 or SHA-1 hash"
+
+
 def resolve_target(s):
     """A file or a hash -> (hashes, size, path)."""
     if os.path.isfile(s):
@@ -1283,7 +1292,7 @@ def resolve_target(s):
     parsed = parse_hash(s)
     if parsed:
         return {parsed[0]: parsed[1]}, None, None
-    sys.exit(f"{s} is neither a file nor a SHA-256 or SHA-1 hash")
+    sys.exit(f"{s} is {target_problem(s)}")
 
 
 def gather_links(hashes, size, urls, allow_private, max_bytes, db=None):
@@ -1313,8 +1322,16 @@ async def cmd_add(args):
     if size is None:
         sys.exit("add needs the file itself, so its links can be checked")
     print(f"{path}  sha256:{hashes['sha256']}")
-    good = gather_links(hashes, size, args.url, args.allow_private, args.max_check, db)
+    urls = []
+    for url in args.url:
+        if "://" not in url and ":" not in url.split("/", 1)[0] and os.path.exists(url):
+            print(f"  skipped {url}: that's a file or folder here, not a link")
+        else:
+            urls.append(url)
+    good = gather_links(hashes, size, urls, args.allow_private, args.max_check, db)
     if not good:
+        if len(urls) < len(args.url):
+            sys.exit("No usable links to add. add takes one file, then its download links: hashlinks add FILE URL...")
         sys.exit("No usable links to add.")
     now = time.time()
     label = "sha256:" + hashes["sha256"]
@@ -1344,8 +1361,17 @@ async def lookup_plugin_links(lookups, hashes, size, known=(), allow_private=Fal
 async def cmd_lookup(args):
     db = LocalDB()
     lookups = chosen_plugins(args.plugins, "lookup", args.use, args.skip)
-    node = await client_node(args, db)
+    targets = []
     for target in args.target:
+        why = target_problem(target)
+        if why:
+            print(f"skipped {target}: {why}")
+        else:
+            targets.append(target)
+    if not targets:
+        sys.exit("Nothing to look up.")
+    node = await client_node(args, db)
+    for target in targets:
         hashes, size, path = resolve_target(target)
         links = await node.lookup_file(hashes)
         links += await lookup_plugin_links(lookups, hashes, size, links, args.allow_private)

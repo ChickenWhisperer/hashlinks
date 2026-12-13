@@ -1115,3 +1115,24 @@ def test_node_ignores_itself(home):
 def test_packaged_node_list_parses():
     with open(os.path.join(os.path.dirname(hl.__file__), "nodes.txt"), encoding="utf-8") as f:
         assert hl.parse_node_list(f.read()), "nodes.txt lists no node"
+
+
+def test_lookup_skips_folders_with_a_note(home, tmp_path, capsys):
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    with pytest.raises(SystemExit) as e:
+        hl.main(["lookup", str(folder), str(tmp_path / "missing.txt")])
+    assert "Nothing to look up" in str(e.value)
+    out = capsys.readouterr().out
+    assert f"skipped {folder}: a folder" in out
+    assert "missing.txt: neither a file nor" in out
+
+
+def test_add_explains_local_files_given_as_links(home, tmp_path, capsys):
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    a.write_text("a")
+    b.write_text("b")
+    with pytest.raises(SystemExit) as e:
+        hl.main(["add", str(a), str(b)])
+    assert "add takes one file, then its download links" in str(e.value)
+    assert f"skipped {b}: that's a file or folder here, not a link" in capsys.readouterr().out
