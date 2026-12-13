@@ -1136,3 +1136,25 @@ def test_add_explains_local_files_given_as_links(home, tmp_path, capsys):
         hl.main(["add", str(a), str(b)])
     assert "add takes one file, then its download links" in str(e.value)
     assert f"skipped {b}: that's a file or folder here, not a link" in capsys.readouterr().out
+
+
+def test_no_command_shows_help_and_where_to_start(capsys):
+    hl.main([])
+    out = capsys.readouterr().out
+    assert "usage: hashlinks" in out
+    assert "hashlinks safe ~/Downloads" in out
+
+
+def test_pyz_runs_and_finds_its_node_list(tmp_path):
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, HASHLINKS_HOME=str(tmp_path))
+    subprocess.run([sys.executable, os.path.join(root, "tools", "build_pyz.py")], check=True, env=env)
+    pyz = os.path.join(root, "dist", "hashlinks.pyz")
+    out = subprocess.run([sys.executable, pyz, "plugins"], check=True, capture_output=True, text=True, env=env).stdout
+    assert "git (on)" in out
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import hashlinks; print(hashlinks.parse_node_list("
+        "__import__('importlib.resources').resources.files('hashlinks').joinpath('nodes.txt').read_text()))"
+    )
+    out = subprocess.run([sys.executable, "-c", code, pyz], check=True, capture_output=True, text=True).stdout
+    assert "4747" in out

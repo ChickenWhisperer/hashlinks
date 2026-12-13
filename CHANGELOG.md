@@ -11,6 +11,9 @@ First public version.
 - `lookup`, `add`, `scan`, `import` and `plugins`.
 - `contrib/oracle/retry-free-server.sh` keeps asking Oracle Cloud for an
   Always Free server until one is free, for running a node.
+- `hashlinks.pyz`, attached to each release: one file that runs with
+  Python 3.10+, nothing to install. `tools/build_pyz.py` builds it.
+- Running `hashlinks` with no command shows the help and where to start.
 - Plugins that find links: scan plugins (`system-tags`, `firefox`,
   `chromium`, `git`), lookup plugins (`software-heritage`, off by default)
   and import plugins (`wayback`, `commons`). Others can be added as a file

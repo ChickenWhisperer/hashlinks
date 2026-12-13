@@ -21,6 +21,7 @@ import glob
 import hashlib
 import importlib
 import importlib.metadata
+import importlib.resources
 import importlib.util
 import ipaddress
 import json
@@ -1238,10 +1239,14 @@ def default_nodes(tor=False):
 
     The newest list isn't fetched with --tor, because fetching it would go around Tor.
     HASHLINKS_NODES_FILE replaces the list that came with hashlinks, for a private network or tests."""
-    path = os.environ.get("HASHLINKS_NODES_FILE") or os.path.join(os.path.dirname(__file__), "nodes.txt")
     try:
-        with open(path, encoding="utf-8") as f:
-            addrs = parse_node_list(f.read())
+        path = os.environ.get("HASHLINKS_NODES_FILE")
+        if path:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        else:  # read through importlib so it also works from hashlinks.pyz
+            text = importlib.resources.files("hashlinks").joinpath("nodes.txt").read_text(encoding="utf-8")
+        addrs = parse_node_list(text)
     except OSError:
         addrs = []
     if not tor:
@@ -1659,7 +1664,7 @@ def main(argv=None):
     plugins = load_plugins()
     ap = argparse.ArgumentParser(prog="hashlinks", description=__doc__.split("\n\n")[0])
     ap.add_argument("--version", action="version", version=VERSION)
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd")
 
     def net(p):
         p.add_argument(
@@ -1741,6 +1746,10 @@ def main(argv=None):
     p = sub.add_parser("plugins", help="list the plugins that find links")
 
     args = ap.parse_args(argv)
+    if not args.cmd:
+        ap.print_help()
+        print("\nNew here? Start with:  hashlinks safe ~/Downloads")
+        return
     args.plugins = plugins
     fn = {
         "add": cmd_add,

@@ -1,32 +1,102 @@
 # hashlinks
 
-Find out which of your files you can safely delete, because exact copies
-are already stored somewhere else.
+Your computer is full of files you downloaded at some point. Some of them
+you could download again any time. Some might be the last copy anywhere.
+hashlinks tells you which is which, so you know what you can delete and
+what you should keep.
+
+It compares your files against a shared list of where files can be
+downloaded. When an exact copy of a file is still online on at least two
+separate sites, it's safe to delete. When nobody knows of a copy, keep it.
+hashlinks only tells you; it never deletes anything.
+
+## Try it
+
+You need Python 3.10 or newer and pipx, which installs Python programs
+without touching the rest of your system:
+
+| On | Get pipx with |
+|---|---|
+| macOS | `brew install pipx` |
+| Ubuntu, Debian, Mint | `sudo apt install pipx` |
+| Fedora | `sudo dnf install pipx` |
+| Arch | `sudo pacman -S python-pipx` |
+| Windows | `py -m pip install --user pipx` |
+
+Then:
+
+    pipx ensurepath          # once, then open a new terminal
+    pipx install hashlinks
+    hashlinks safe ~/Downloads
+
+On Windows, use `py -m pipx ensurepath`, and `hashlinks safe $HOME\Downloads`
+in PowerShell.
+
+No pipx? Download `hashlinks.pyz` from the
+[latest release](https://github.com/ChickenWhisperer/hashlinks/releases/latest)
+and run it with Python: `python3 hashlinks.pyz safe ~/Downloads`.
+
+It sorts the folder into three groups:
+
+    Checking 214 file(s) in /home/sam/Downloads
+
+    Safe to delete (exact copies on 2+ sites): 3 file(s), 4.1 GB
+      /home/sam/Downloads/debian-12.8.0-amd64-netinst.iso  (confirmed on debian.org, kernel.org)
+      ...
+
+    Some copies, but fewer than that: 5 file(s), 210 MB
+      /home/sam/Downloads/manual.pdf  (confirmed on example.com)
+      ...
+
+    No known copy anywhere (keep these): 206 file(s), 9.8 GB
+      ...
+
+    Downloaded 4.3 GB to confirm copies. Nothing was deleted.
+
+### What to expect
+
+The network is new, so at first most files land in "No known copy". It
+gets more useful as people share where their files came from. You can
+help: your browser remembers where each download came from, and
+
+    hashlinks scan ~/Downloads --announce
+
+shares those addresses, after checking that each one still serves the exact
+same file.
+
+### What it sends, and what it downloads
+
+- To check a file, hashlinks sends its hash (a fingerprint that can't be
+  turned back into the file) to a few computers on the network, which see
+  your IP address. For a well-known file, the hash shows that you have it.
+  `--tor` hides your address. File contents are never sent.
+- Before calling a file safe to delete, it downloads the copies and checks
+  they're byte-for-byte identical. That uses up to 5 GB per run
+  (`--max-download` changes it). Checks are remembered for 30 days.
+- Folders whose names start with a dot (like `.ssh`) are skipped.
+
+## How it works
 
 hashlinks is a shared hash table of where files can be downloaded. Each
 record says "the file with this hash is at these links": web addresses,
-`.onion` addresses, magnet links, IPFS or ed2k. Point it at a folder and it
-tells you which files have confirmed copies on two or more sites, which
-have fewer, and which exist nowhere else. Add the links you know, and
-everyone else learns them too.
+`.onion` addresses, magnet links, IPFS or ed2k.
 
-No one runs a server and no one hosts a list. Every copy of hashlinks joins
-one network (Kademlia, the method BitTorrent uses to find peers without a
-tracker). Each record lives on the 20 nodes whose ids are closest to the
-file's hash. Records fade a day after they were last announced, so dead
-links drop out unless someone keeps confirming them.
+No one runs a central server and no one hosts a list. Every copy of
+hashlinks joins one network (Kademlia, the method BitTorrent uses to find
+peers without a tracker). Each record lives on the 20 nodes whose ids are
+closest to the file's hash. Records fade a day after they were last
+announced, so dead links drop out unless someone keeps confirming them.
 
-The network only suggests where to look. Before hashlinks calls a file safe
-to delete, your own computer downloads the copies and checks that they are
-byte-for-byte identical. hashlinks never deletes anything itself.
+The network only suggests where to look. Your own computer downloads the
+copies and checks them before it calls anything safe.
 
-A small Python package, standard library only, Python 3.10 or newer.
-Plugins find links, and anyone can add their own (see PLUGINS.md).
+A small Python package, standard library only. Plugins find links, and
+anyone can add their own (see PLUGINS.md).
 
-## Install
+### Other ways to install
 
-    pip install hashlinks    # once it's on PyPI
-    pip install .            # from a copy of this repository
+    pipx install git+https://github.com/ChickenWhisperer/hashlinks   # the newest code
+    pip install .                 # from a copy of this repository, in a virtualenv
     python3 -m hashlinks --help   # from a copy of this repository, nothing to install
     nix-shell                     # on Nix: a shell with `hashlinks`, pytest and ruff
 

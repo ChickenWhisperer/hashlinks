@@ -23,3 +23,20 @@ jobs:
       - run: python -m pip install build
       - run: python -m build
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  pyz:
+    # Attaches hashlinks.pyz to the release: one file that runs with Python, nothing to install.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python tools/build_pyz.py
+      - run: python dist/hashlinks.pyz --version
+      - run: gh release upload "$TAG" dist/hashlinks.pyz --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
