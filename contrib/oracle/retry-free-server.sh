@@ -186,7 +186,7 @@ try_launch() {
 
 finish() {
   local id=$1 vnic pip addr state
-  say "Got one! Waiting for $NAME to start"
+  say "Waiting for $NAME to start"
   for _ in $(seq 80); do
     state=$(retry compute instance get --instance-id "$id" \
               --query 'data."lifecycle-state"' --raw-output 2>/dev/null || true)
@@ -202,7 +202,16 @@ finish() {
     addr=$(oci network public-ip create --compartment-id "$COMPARTMENT" --lifetime RESERVED \
              --private-ip-id "$pip" --display-name "$NAME-ip" \
              --query 'data."ip-address"' --raw-output) \
-      || die "The server is running, but reserving its address failed. Add one in the console: Networking, Reserved public IPs."
+      || true
+  fi
+  if [ -z "$addr" ] || [ "$addr" = null ]; then
+    # The free tier allows only one reserved address. An ephemeral one is
+    # also free and stays with the server until the server is deleted.
+    say "Couldn't reserve an address (the free tier allows one), so using an ephemeral one"
+    addr=$(oci network public-ip create --compartment-id "$COMPARTMENT" --lifetime EPHEMERAL \
+             --private-ip-id "$pip" --display-name "$NAME-ip" \
+             --query 'data."ip-address"' --raw-output) \
+      || die "The server is running, but giving it a public address failed (error above)."
   fi
   say "Done. $NAME is at $addr"
   echo
@@ -251,6 +260,7 @@ while :; do
       fi
       hiccups=0
       if [ "$status" = 0 ]; then
+        say "Got one!"
         finish "$id"
         exit 0
       elif [ "$status" = 2 ]; then
