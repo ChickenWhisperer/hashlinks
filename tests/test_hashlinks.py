@@ -23,6 +23,11 @@ def run(coro):
     return asyncio.run(coro)
 
 
+@pytest.fixture(autouse=True)
+def no_published_nodes(monkeypatch):
+    monkeypatch.setenv("HASHLINKS_NODES_URL", "http://127.0.0.1:9/nodes.txt")  # nothing listens there
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HASHLINKS_HOME", str(tmp_path / "home"))
@@ -1046,3 +1051,61 @@ def test_software_heritage(monkeypatch):
         assert "limit" in swh.summary()
     finally:
         srv.shutdown()
+
+
+# ---------------------------------------------------------------- the published node list
+
+
+def test_parse_node_list():
+    text = "# comment\n1.2.3.4:4747\n\nexample.org:5000  # a note\nnot a port:x\n[2001:db8::1]:4747\n1.2.3.4:4747\n"
+    assert hl.parse_node_list(text) == [("1.2.3.4", 4747), ("example.org", 5000), ("2001:db8::1", 4747)]
+
+
+def test_joins_through_published_list(home, capsys, monkeypatch):
+    async def go():
+        nodes = await make_net(3)
+        listing = f"# test\n127.0.0.1:{nodes[1].port}\n"
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(listing.encode())
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        monkeypatch.setenv("HASHLINKS_NODES_URL", f"http://127.0.0.1:{srv.server_port}/nodes.txt")
+        try:
+            assert ("127.0.0.1", nodes[1].port) in hl.default_nodes()
+            assert ("127.0.0.1", nodes[1].port) not in hl.default_nodes(tor=True)  # never fetched around Tor
+            loop = asyncio.get_running_loop()
+            args = ["lookup", "sha256:" + "ab" * 32, "--allow-private"]
+            await loop.run_in_executor(None, hl.main, args)
+            assert "no known links" in capsys.readouterr().out
+        finally:
+            srv.shutdown()
+            await stop_all(nodes)
+
+    run(go())
+
+
+def test_no_nodes_message(home, capsys):
+    with pytest.raises(SystemExit) as e:
+        hl.main(["lookup", "sha256:" + "ab" * 32])
+    assert "No nodes to join yet" in str(e.value)
+
+
+def test_node_ignores_itself(home):
+    async def go():
+        n = hl.Node(host="127.0.0.1", port=0, allow_private=True)
+        await n.start()
+        try:
+            assert await n.bootstrap([("127.0.0.1", n.port)]) is False
+            assert len(n.table) == 0
+        finally:
+            await n.stop()
+
+    run(go())

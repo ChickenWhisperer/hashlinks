@@ -36,6 +36,9 @@ hashlinks = "hashlinks:main"
 [tool.setuptools]
 packages = ["hashlinks", "hashlinks.plugins"]
 
+[tool.setuptools.package-data]
+hashlinks = ["nodes.txt"]
+
 [tool.ruff]
 line-length = 120
 target-version = "py310"

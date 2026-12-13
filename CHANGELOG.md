@@ -13,6 +13,8 @@ First public version.
   `chromium`, `git`), lookup plugins (`software-heritage`, off by default)
   and import plugins (`wayback`, `commons`). Others can be added as a file
   in the plugin folder or as an installed package.
+- Joins through `hashlinks/nodes.txt` when it knows no nodes yet, so
+  `--bootstrap` is only needed to pick a node yourself.
 - `node`: serves others, re-announces your links, checks whether it can be
   reached, and can confirm links in the background within a daily limit.
 - `--tor` for lookups and announcements; downloads never go through Tor.

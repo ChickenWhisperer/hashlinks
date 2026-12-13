@@ -963,6 +963,8 @@ class Node:
                 self.table.remove(cid)
             return None
         rid = reply.get("id")
+        if rid == self.id:
+            return None  # that address is this node itself
         if is_key(rid):
             self.table.add(Contact(rid, host, port))
             if self.db:
@@ -1212,13 +1214,61 @@ def safety_summary(links):
     return len(checked), len({site_of(lk["url"]) for lk in checked})
 
 
+NODES_URL = "https://raw.githubusercontent.com/ChickenWhisperer/hashlinks/main/hashlinks/nodes.txt"
+
+
+def parse_node_list(text, limit=50):
+    """Addresses from a nodes.txt: one HOST:PORT a line, # for comments."""
+    out = []
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        try:
+            host, port = parse_addr(line)
+        except ValueError:
+            continue
+        if host and 0 < port < 65536 and (host, port) not in out:
+            out.append((host, port))
+    return out[:limit]
+
+
+def default_nodes(tor=False):
+    """Nodes to join when none are known: the list that came with hashlinks, then the newest one on GitHub.
+
+    The newest list isn't fetched with --tor, because fetching it would go around Tor."""
+    try:
+        with open(os.path.join(os.path.dirname(__file__), "nodes.txt"), encoding="utf-8") as f:
+            addrs = parse_node_list(f.read())
+    except OSError:
+        addrs = []
+    if not tor:
+        url = os.environ.get("HASHLINKS_NODES_URL", NODES_URL)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                text = resp.read(MAX_MSG).decode("utf-8", "replace")
+            addrs += [a for a in parse_node_list(text) if a not in addrs]
+        except (OSError, ValueError):
+            pass
+    return addrs
+
+
+async def join(node, addrs, tor=False):
+    """Join through the given or remembered nodes, falling back to the published list."""
+    if addrs and await node.bootstrap(addrs):
+        return True
+    fallback = [a for a in default_nodes(tor) if a not in addrs]
+    return bool(fallback) and await node.bootstrap(fallback)
+
+
 async def client_node(args, db):
     socks = parse_addr(args.tor) if args.tor else None
     node = Node(socks=socks, db=db, allow_private=args.allow_private)
     addrs = [parse_addr(b) for b in (args.bootstrap or [])] + db.peers()
-    if not addrs:
-        sys.exit("No nodes to join yet. Give one with --bootstrap HOST:PORT; it's remembered after that.")
-    if not await node.bootstrap(addrs):
+    if not await join(node, addrs, bool(args.tor)):
+        if not addrs:
+            sys.exit("No nodes to join yet. Give one with --bootstrap HOST:PORT; it's remembered after that.")
         sys.exit("Couldn't reach any node to join the network.")
     return node
 
@@ -1551,8 +1601,8 @@ async def cmd_node(args):
     await node.start()
     print(f"hashlinks {VERSION} node {node.id[:16]} listening on {args.host}:{node.port}")
     addrs = [parse_addr(b) for b in (args.bootstrap or [])] + db.peers()
-    if addrs:
-        ok = await node.bootstrap(addrs)
+    ok = await join(node, addrs)
+    if ok or addrs:
         print(
             f"Joined the network with {len(node.table)} known node(s)."
             if ok

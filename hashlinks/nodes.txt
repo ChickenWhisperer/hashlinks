@@ -1,0 +1,6 @@
+# Nodes that new copies of hashlinks join through when they don't know any yet.
+# One HOST:PORT a line. Once joined, hashlinks remembers the nodes it met and
+# uses those instead, so this list only has to get people started.
+#
+# Running a node others can reach and willing to keep it up? Add its address
+# in a pull request. Everyone who uses hashlinks will see it.

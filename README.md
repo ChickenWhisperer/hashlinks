@@ -41,8 +41,10 @@ Plugins find links, and anyone can add their own (see PLUGINS.md).
     hashlinks node                   # serve others and keep your links alive
     hashlinks plugins                # the plugins that find links, and which are on
 
-The first time, give any network command `--bootstrap HOST:PORT` (the
-address of a running node). It's remembered after that.
+hashlinks joins the network through the nodes listed in
+`hashlinks/nodes.txt` (the copy that came with it, then the newest one on
+GitHub, which isn't fetched when you use `--tor`). `--bootstrap HOST:PORT`
+joins through a node you name instead. Nodes it meets are remembered.
 
 ### safe
 
@@ -127,7 +129,8 @@ links it holds for others. Links that clearly stopped serving the file are
 dropped. Off by default.
 
 To keep a node running, `contrib/hashlinks.service` is a systemd user
-service; the install steps are at the top of the file.
+service; the install steps are at the top of the file. RUNNING-A-NODE.md shows how to run
+one others can join, on a free cloud server.
 
 ## Tor
 
@@ -153,7 +156,7 @@ downloaded at all.
 ## Limits
 
 - There's no network until someone runs a first node at a fixed address
-  and shares it.
+  and lists it in `hashlinks/nodes.txt`.
 - Someone running many fake nodes could hide or flood a hash. Confirming
   copies yourself (the default in `safe`) means a fake link costs you a
   wasted download, not a lost file.
