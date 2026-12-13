@@ -38,6 +38,38 @@ command -v jq >/dev/null || die "jq not found. Run this from nix-shell in contri
 
 oci() { command oci --profile "$OCI_PROFILE" "$@"; }
 
+# Oracle sometimes answers a request with a passing error, especially in the
+# first minutes after a new API key is added ("NotAuthenticated"). Runs an
+# oci command that is safe to repeat, trying again a few times on those.
+TRANSIENT='NotAuthenticated|TooManyRequests|InternalServerError|ServiceUnavailable|timed out|Connection'
+retry() {
+  local out n
+  for n in 1 2 3 4 5 6 7 8; do
+    if out=$(oci "$@" 2>&1); then
+      printf '%s\n' "$out" | grep -v '^Action completed' || true
+      return 0
+    fi
+    if ! printf '%s' "$out" | grep -qE "$TRANSIENT"; then
+      printf '%s\n' "$out" >&2
+      return 1
+    fi
+    sleep $((n * ${RETRY_SLEEP:-10}))
+  done
+  printf '%s\n' "$out" >&2
+  return 1
+}
+
+# Waits until `oci network KIND get` reports AVAILABLE.
+wait_available() {
+  local kind=$1 flag=$2 id=$3 state _
+  for _ in $(seq 60); do
+    state=$(retry network "$kind" get "$flag" "$id" --query 'data."lifecycle-state"' --raw-output || true)
+    [ "$state" = AVAILABLE ] && return 0
+    sleep 5
+  done
+  die "$kind $id didn't become available. Run the script again."
+}
+
 if [ -z "${COMPARTMENT:-}" ]; then
   COMPARTMENT=$(awk -v p="[$OCI_PROFILE]" '
     $0 == p { inside = 1; next }
@@ -51,31 +83,34 @@ fi
 
 network() {
   local vcn igw rt sl subnet
-  vcn=$(oci network vcn list --compartment-id "$COMPARTMENT" --display-name "$VCN_NAME" \
-          --lifecycle-state AVAILABLE --query 'data[0].id' --raw-output 2>/dev/null || true)
+  vcn=$(retry network vcn list --compartment-id "$COMPARTMENT" --display-name "$VCN_NAME" \
+          --lifecycle-state AVAILABLE --query 'data[0].id' --raw-output) \
+    || die "Couldn't list your networks (error above)."
   if [ -z "$vcn" ] || [ "$vcn" = null ]; then
     say "Creating network $VCN_NAME"
     vcn=$(oci network vcn create --compartment-id "$COMPARTMENT" --display-name "$VCN_NAME" \
             --cidr-block 10.0.0.0/16 --dns-label hashlinks \
-            --wait-for-state AVAILABLE --query 'data.id' --raw-output)
+            --query 'data.id' --raw-output)
   fi
+  wait_available vcn --vcn-id "$vcn"
 
-  igw=$(oci network internet-gateway list --compartment-id "$COMPARTMENT" --vcn-id "$vcn" \
-          --query 'data[0].id' --raw-output 2>/dev/null || true)
+  igw=$(retry network internet-gateway list --compartment-id "$COMPARTMENT" --vcn-id "$vcn" \
+          --query 'data[0].id' --raw-output) || die "Couldn't list internet gateways (error above)."
   if [ -z "$igw" ] || [ "$igw" = null ]; then
     say "Adding an internet gateway"
     igw=$(oci network internet-gateway create --compartment-id "$COMPARTMENT" --vcn-id "$vcn" \
             --is-enabled true --display-name "$NAME-igw" \
-            --wait-for-state AVAILABLE --query 'data.id' --raw-output)
+            --query 'data.id' --raw-output)
   fi
+  wait_available internet-gateway --ig-id "$igw"
 
-  rt=$(oci network vcn get --vcn-id "$vcn" --query 'data."default-route-table-id"' --raw-output)
-  oci network route-table update --rt-id "$rt" --force \
+  rt=$(retry network vcn get --vcn-id "$vcn" --query 'data."default-route-table-id"' --raw-output)
+  retry network route-table update --rt-id "$rt" --force \
     --route-rules "[{\"destination\":\"0.0.0.0/0\",\"destinationType\":\"CIDR_BLOCK\",\"networkEntityId\":\"$igw\"}]" \
     >/dev/null
 
-  sl=$(oci network vcn get --vcn-id "$vcn" --query 'data."default-security-list-id"' --raw-output)
-  oci network security-list update --security-list-id "$sl" --force \
+  sl=$(retry network vcn get --vcn-id "$vcn" --query 'data."default-security-list-id"' --raw-output)
+  retry network security-list update --security-list-id "$sl" --force \
     --egress-security-rules '[{"destination":"0.0.0.0/0","protocol":"all","isStateless":false}]' \
     --ingress-security-rules "[
       {\"source\":\"0.0.0.0/0\",\"protocol\":\"6\",\"isStateless\":false,\"tcpOptions\":{\"destinationPortRange\":{\"min\":22,\"max\":22}}},
@@ -83,30 +118,31 @@ network() {
       {\"source\":\"0.0.0.0/0\",\"protocol\":\"1\",\"isStateless\":false,\"icmpOptions\":{\"type\":3,\"code\":4}}
     ]" >/dev/null
 
-  subnet=$(oci network subnet list --compartment-id "$COMPARTMENT" --vcn-id "$vcn" \
-             --query 'data[0].id' --raw-output 2>/dev/null || true)
+  subnet=$(retry network subnet list --compartment-id "$COMPARTMENT" --vcn-id "$vcn" \
+             --query 'data[0].id' --raw-output) || die "Couldn't list subnets (error above)."
   if [ -z "$subnet" ] || [ "$subnet" = null ]; then
     say "Adding a public subnet"
     subnet=$(oci network subnet create --compartment-id "$COMPARTMENT" --vcn-id "$vcn" \
                --cidr-block 10.0.0.0/24 --display-name "$NAME-subnet" --dns-label public \
-               --wait-for-state AVAILABLE --query 'data.id' --raw-output)
+               --query 'data.id' --raw-output)
   fi
+  wait_available subnet --subnet-id "$subnet"
   SUBNET=$subnet
 }
 
 # --- Launch attempts.
 
 image_for() {  # newest Canonical Ubuntu 24.04 (not Minimal) that runs on shape $1
-  oci compute image list --compartment-id "$COMPARTMENT" \
+  retry compute image list --compartment-id "$COMPARTMENT" \
     --operating-system "Canonical Ubuntu" --operating-system-version "24.04" \
     --shape "$1" --sort-by TIMECREATED --sort-order DESC --all \
     --query 'data[0].id' --raw-output
 }
 
 existing_instance() {
-  oci compute instance list --compartment-id "$COMPARTMENT" --display-name "$NAME" --all \
+  retry compute instance list --compartment-id "$COMPARTMENT" --display-name "$NAME" --all \
     --query 'data[?"lifecycle-state"!=`TERMINATED` && "lifecycle-state"!=`TERMINATING`] | [0].id' \
-    --raw-output 2>/dev/null || true
+    --raw-output || die "Couldn't list your servers (error above)."
 }
 
 USER_DATA=$(mktemp)
@@ -120,7 +156,8 @@ CLOUDINIT
 
 # Tries one launch. Prints the instance id on success.
 # Returns 0 on success, 1 when Oracle is out of capacity (try the next one),
-# 2 when asked to slow down, and 3 on any other error (printed).
+# 2 when asked to slow down, 4 on a passing error, and 3 on any other
+# error (printed).
 try_launch() {
   local ad=$1 shape=$2 image=$3 out
   local extra=()
@@ -139,6 +176,7 @@ try_launch() {
   case $out in
     *"Out of host capacity"*|*"out of capacity"*|*"Out of capacity"*) return 1 ;;
     *TooManyRequests*|*"Too many requests"*) return 2 ;;
+    *NotAuthenticated*|*InternalServerError*|*ServiceUnavailable*|*"timed out"*) return 4 ;;
     *LimitExceeded*) say "Oracle says you're at a free-tier limit for $shape in $ad" >&2; return 1 ;;
   esac
   printf '%s\n' "$out" >&2
@@ -149,14 +187,14 @@ finish() {
   local id=$1 vnic pip addr state
   say "Got one! Waiting for $NAME to start"
   for _ in $(seq 80); do
-    state=$(oci compute instance get --instance-id "$id" \
+    state=$(retry compute instance get --instance-id "$id" \
               --query 'data."lifecycle-state"' --raw-output 2>/dev/null || true)
     [ "$state" = RUNNING ] && break
     sleep 15
   done
-  vnic=$(oci compute vnic-attachment list --compartment-id "$COMPARTMENT" --instance-id "$id" \
+  vnic=$(retry compute vnic-attachment list --compartment-id "$COMPARTMENT" --instance-id "$id" \
            --query 'data[0]."vnic-id"' --raw-output)
-  pip=$(oci network private-ip list --vnic-id "$vnic" --query 'data[0].id' --raw-output)
+  pip=$(retry network private-ip list --vnic-id "$vnic" --query 'data[0].id' --raw-output)
   addr=$(oci network public-ip get --private-ip-id "$pip" --query 'data."ip-address"' \
            --raw-output 2>/dev/null || true)
   if [ -z "$addr" ] || [ "$addr" = null ]; then
@@ -181,7 +219,7 @@ if [ -n "$id" ] && [ "$id" != null ]; then
   exit 0
 fi
 
-mapfile -t ADS < <(oci iam availability-domain list --compartment-id "$COMPARTMENT" \
+mapfile -t ADS < <(retry iam availability-domain list --compartment-id "$COMPARTMENT" \
                      --query 'data[].name' --raw-output | jq -r '.[]')
 [ "${#ADS[@]}" -gt 0 ] || die "Couldn't list availability domains."
 
@@ -193,6 +231,7 @@ for shape in VM.Standard.A1.Flex VM.Standard.E2.1.Micro; do
 done
 
 round=0
+hiccups=0
 while :; do
   round=$((round + 1))
   for shape in VM.Standard.A1.Flex VM.Standard.E2.1.Micro; do
@@ -201,6 +240,13 @@ while :; do
       id=$(try_launch "$ad" "$shape" "${IMAGE[$shape]}")
       status=$?
       set -e
+      if [ "$status" = 4 ]; then
+        hiccups=$((hiccups + 1))
+        [ "$hiccups" -lt 20 ] || die "Oracle keeps refusing the API key (NotAuthenticated). Check it's added under My profile, API keys."
+        sleep ${HICCUP_SLEEP:-30}
+        continue
+      fi
+      hiccups=0
       if [ "$status" = 0 ]; then
         finish "$id"
         exit 0
