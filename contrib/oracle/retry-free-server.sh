@@ -211,6 +211,7 @@ finish() {
   command -v notify-send >/dev/null && notify-send "hashlinks" "Oracle server ready at $addr" || true
 }
 
+say "Checking the network"
 network
 
 id=$(existing_instance)
@@ -231,6 +232,7 @@ for shape in VM.Standard.A1.Flex VM.Standard.E2.1.Micro; do
     || die "No Ubuntu 24.04 image found for $shape."
 done
 
+say "Asking Oracle for a free server in ${#ADS[@]} zone(s). Quiet until each round ends."
 round=0
 hiccups=0
 while :; do
