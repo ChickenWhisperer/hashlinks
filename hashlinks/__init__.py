@@ -1324,7 +1324,8 @@ async def cmd_add(args):
     print(f"{path}  sha256:{hashes['sha256']}")
     urls = []
     for url in args.url:
-        if "://" not in url and ":" not in url.split("/", 1)[0] and os.path.exists(url):
+        # A link starts with a scheme ("https:", "magnet:"); "C:" is a Windows drive.
+        if not re.match(r"[A-Za-z][A-Za-z0-9+.-]+:", url) and os.path.exists(url):
             print(f"  skipped {url}: that's a file or folder here, not a link")
         else:
             urls.append(url)
