@@ -59,4 +59,3 @@ jobs:
       - run: ./result/bin/hashlinks --version
       - run: ./result/bin/hashlinks plugins
       - run: nix develop --command hashlinks --version
-      - run: cat flake.lock
