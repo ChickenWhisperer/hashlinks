@@ -14,7 +14,8 @@
 #   SSH_KEY       public key to put on the server (default ~/.ssh/id_ed25519.pub)
 #   COMPARTMENT   compartment OCID (default: your tenancy, from ~/.oci/config)
 #   OCI_PROFILE   profile in ~/.oci/config (default DEFAULT)
-#   NAME          server name (default hashlinks-node)
+#   NAME          server name (default hashlinks-node); a new name makes a second server
+#   VCN_NAME      network to put it in (default hashlinks-node-vcn, made if missing)
 #   WAIT          seconds between rounds (default 300)
 #   OCPUS, MEMORY Ampere size, within the free 4 OCPUs and 24 GB (default 1 and 6)
 
@@ -27,7 +28,7 @@ MEMORY=${MEMORY:-6}
 OCI_PROFILE=${OCI_PROFILE:-DEFAULT}
 SSH_KEY=${SSH_KEY:-$HOME/.ssh/id_ed25519.pub}
 PORT=4747
-VCN_NAME="$NAME-vcn"
+VCN_NAME=${VCN_NAME:-hashlinks-node-vcn}  # every server shares one network; the free tier allows few
 
 say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
 die() { say "$*" >&2; exit 1; }
