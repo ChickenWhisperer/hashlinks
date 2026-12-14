@@ -4,6 +4,11 @@
 
 - `held`: on a node, counts the files and links it holds and which sites
   they point at; `--list` prints them all.
+- Big imports and the daily re-share no longer lose links. A node takes 200
+  stores a minute from one computer and quietly turned the rest away, so
+  seeding 4,000 files left about 450. Senders now keep under that pace, wait
+  and retry when a node says it's busy, and `import` says how many files no
+  node took.
 
 ## 0.4.0 (2026-12-14)
 

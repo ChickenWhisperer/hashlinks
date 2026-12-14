@@ -60,6 +60,9 @@ MAX_URL_LEN = 2048
 MAX_MSG = 64 * 1024  # every message is small; nothing large crosses the network
 MAX_KEYS = 500_000
 STORES_PER_MINUTE = 200  # per sending address
+RATE_WINDOW = 60  # seconds the store limit counts over
+STORE_PACE = 180  # stores a minute this computer sends to one node, to stay under its limit
+BUSY = "too many stores, slow down"
 DEFAULT_PORT = 4747
 HASH_KINDS = {"sha256": 64, "sha1": 40}
 LINK_SCHEMES = {"http", "https", "magnet", "ipfs", "ed2k"}
@@ -867,6 +870,7 @@ class Node:
         self._spent = []  # (time, bytes)
         self.server = None
         self._rate = {}
+        self._sent, self._pace_locks = {}, {}
         self._tasks = []
         self.held_path = held_path  # where a serving node keeps what it holds between restarts
 
@@ -971,7 +975,7 @@ class Node:
         port = msg.get("port")
         if not addr or not isinstance(port, int) or not 0 < port < 65536 or not is_key(frm.get("id")):
             return {"id": self.id, "reachable": False}
-        if not self._allow_store(addr):
+        if self._allow_store(addr) is not None:
             return {"error": "too many requests, slow down"}
         try:
             r, w = await asyncio.wait_for(asyncio.open_connection(addr, port), 5)
@@ -994,14 +998,15 @@ class Node:
                 self.table.add(Contact(sid, addr, sport))
 
     def _allow_store(self, addr):
+        """None if a store from addr is allowed now, else the seconds until it would be."""
         now = time.time()
-        stamps = [t for t in self._rate.get(addr, []) if now - t < 60]
+        stamps = [t for t in self._rate.get(addr, []) if now - t < RATE_WINDOW]
         if len(stamps) >= STORES_PER_MINUTE:
             self._rate[addr] = stamps
-            return False
+            return max(0.1, RATE_WINDOW - (now - stamps[0]))
         stamps.append(now)
         self._rate[addr] = stamps
-        return True
+        return None
 
     def handle(self, msg, addr):
         if not isinstance(msg, dict):
@@ -1026,8 +1031,9 @@ class Node:
                 "nodes": [c.triple() for c in self.table.closest(key)],
             }
         if kind == "store":
-            if not self._allow_store(addr):
-                return {"error": "too many stores, slow down"}
+            wait = self._allow_store(addr)
+            if wait is not None:
+                return {"id": self.id, "error": BUSY, "retry_after": round(wait, 1)}
             ok, why = self.accept(msg.get("key"), msg.get("links"), msg.get("hash"))
             return {"id": self.id, "ok": ok, "why": why}
         return {"error": "unknown message"}
@@ -1260,7 +1266,7 @@ class Node:
             return 0
         nodes = await self.lookup_nodes(key)
         msg = {"type": "store", "key": key, "hash": label, "links": links}
-        replies = await asyncio.gather(*(self.rpc(c, msg) for c in nodes))
+        replies = await asyncio.gather(*(self.send_store(c, msg) for c in nodes))
         took = sum(1 for r in replies if r and r.get("ok"))
         if self.serving:
             ok, _ = self.accept(key, links, label)
@@ -1275,7 +1281,34 @@ class Node:
                 continue
             nodes = self.table.closest(key)
             msg = {"type": "store", "key": key, "hash": self.kinds.get(key), "links": links}
-            await asyncio.gather(*(self.rpc(c, msg) for c in nodes))
+            await asyncio.gather(*(self.send_store(c, msg) for c in nodes))
+
+    async def _pace(self, host):
+        """Wait until another store to this host stays under STORE_PACE a minute."""
+        lock = self._pace_locks.setdefault(host, asyncio.Lock())
+        async with lock:
+            now = time.monotonic()
+            sent = [t for t in self._sent.get(host, []) if now - t < RATE_WINDOW]
+            if len(sent) >= STORE_PACE:
+                await asyncio.sleep(RATE_WINDOW - (now - sent[0]) + 0.05)
+                now = time.monotonic()
+                sent = [t for t in sent if now - t < RATE_WINDOW]
+            sent.append(now)
+            self._sent[host] = sent
+
+    async def send_store(self, contact, msg, tries=4):
+        """Send a store without going over the node's per-sender limit; if it's busy anyway
+        (another program on this computer is storing too), wait as long as it asks and retry."""
+        reply = None
+        for _ in range(tries):
+            await self._pace(contact.host)
+            reply = await self.rpc(contact, msg)
+            if not reply or reply.get("error") != BUSY:
+                return reply
+            wait = reply.get("retry_after")
+            wait = float(wait) if isinstance(wait, (int, float)) and 0 < wait <= RATE_WINDOW else RATE_WINDOW
+            await asyncio.sleep(wait)
+        return reply
 
     async def republish_mine(self):
         """Re-announce the links this computer added, rechecking old ones first."""
@@ -2310,15 +2343,21 @@ async def cmd_import(args):
     grouped = {}
     for label, link in records:
         grouped.setdefault(label, []).append(link)
-    done = 0
+    done = missed = 0
+    if len(grouped) > STORE_PACE:
+        mins = -(-len(grouped) // STORE_PACE)
+        print(f"Nodes take about {STORE_PACE} files a minute from one computer, so this takes about {mins} minutes.")
     for label, links in grouped.items():
         for lk in links:
             db.add_mine(label, lk["url"], lk.get("size"), None, "imported")
-        await node.announce(label, links)
+        if not await node.announce(label, links):
+            missed += 1
         done += 1
         if done % 100 == 0:
             print(f"  announced {done} of {len(grouped)}")
-    print(f"Announced {len(records)} link(s) for {len(grouped)} file(s).")
+    print(f"Announced {len(records)} link(s) for {len(grouped) - missed} file(s).")
+    if missed:
+        print(f"No node took the links for {missed} file(s); a running `hashlinks node` will try again daily.")
     print("They count as unchecked until someone downloads and confirms them.")
 
 

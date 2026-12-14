@@ -227,6 +227,29 @@ def test_store_validation_and_limits():
     assert node.handle("junk", "1.1.1.1") == {"error": "bad message"}
 
 
+def test_bulk_announce_stays_under_store_limit(monkeypatch):
+    # a node takes only so many stores a minute from one sender; a bulk import must
+    # slow down to that pace (and retry when told it's busy) rather than lose links
+    monkeypatch.setattr(hl, "RATE_WINDOW", 1.0)
+    monkeypatch.setattr(hl, "STORES_PER_MINUTE", 5)
+
+    async def go():
+        server = await hl.Node(host="127.0.0.1", port=0, allow_private=True).start()
+        try:
+            for pace in (100, 4):  # first too fast (so it's told to wait), then paced
+                monkeypatch.setattr(hl, "STORE_PACE", pace)
+                client = hl.Node(allow_private=True)
+                await client.bootstrap([("127.0.0.1", server.port)])
+                keys = [hashlib.sha256(f"{pace}-{i}".encode()).hexdigest() for i in range(12)]
+                took = [await client.announce(k, [{"url": f"https://a.example/{k}"}]) for k in keys]
+                assert all(took), took
+                assert all(k in server.store for k in keys)
+        finally:
+            await server.stop()
+
+    run(go())
+
+
 def test_private_addresses_not_added_to_table():
     node = hl.Node(allow_private=False)
     node.handle({"type": "ping", "from": {"id": H, "port": 4747}}, "192.168.1.9")
