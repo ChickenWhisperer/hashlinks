@@ -295,8 +295,12 @@ the magnet link for the file's hash. Links you confirmed yourself go in as
 web seeds, so clients can also download from those sites. `lookup` marks
 magnet links that are the standard torrent of your copy.
 
-A magnet link is never counted toward "safe to delete", because hashlinks
-can't tell whether anyone is seeding it.
+`--seeders` (on `torrent` and `lookup`) asks BitTorrent's own network how
+many peers each torrent has right now, and about how many of them are
+seeding, without connecting to any of them.
+
+A magnet link is never counted toward "safe to delete": a seeder count is
+only a snapshot, and seeders come and go.
 
 ### node
 
@@ -334,6 +338,9 @@ downloaded at all.
   private address are refused, so private share links don't leak.
 - A lookup plugin you turn on with `--use` sends your files' hashes to the
   service it asks, and nothing else.
+- With `--seeders`, nodes in BitTorrent's network see your address asking
+  about those torrents. You're never announced as a peer. It uses UDP, so
+  it can't go through Tor.
 - File contents never cross the network.
 
 ## Limits

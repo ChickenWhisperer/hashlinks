@@ -1489,10 +1489,92 @@ def test_cli_torrent_and_lookup_marks_it(home, capsys, tmp_path):
             assert tt.bencode(info) in meta and b"8:url-listl" in meta and b"https://mirror.example/a.iso" in meta
             if hasattr(os, "symlink") and (seeds / hx).is_symlink():
                 assert (seeds / hx).read_bytes() == data
-            await loop.run_in_executor(None, hl.main, ["lookup", str(src / "a.iso"), *boot])
-            assert "the standard torrent of this file" in capsys.readouterr().out
+            os.environ["HASHLINKS_BT_BOOTSTRAP"] = ""  # no BitTorrent network in tests
+            try:
+                await loop.run_in_executor(None, hl.main, ["lookup", str(src / "a.iso"), "--seeders", *boot])
+            finally:
+                del os.environ["HASHLINKS_BT_BOOTSTRAP"]
+            text = capsys.readouterr().out
+            assert "the standard torrent of this file; BitTorrent's network didn't answer" in text
         finally:
             for n in nodes:
                 await n.stop()
 
     run(go())
+
+
+class FakeDHTNode(asyncio.DatagramProtocol):
+    """Answers get_peers like a mainline DHT node: with closer nodes, or with peers and a scrape."""
+
+    def __init__(self, nodes=b"", peers=(), seeds=()):
+        from hashlinks import btdht
+
+        self.id = os.urandom(20)
+        self.nodes, self.peers = nodes, [socket_bytes(ip, port) for ip, port in peers]
+        self.bf = bytearray(256)
+        for ip in seeds:
+            btdht.bloom_add(self.bf, ip)
+        self.asked = []
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, data, addr):
+        from hashlinks import btdht
+
+        q = btdht.bdecode(data)
+        self.asked.append(q)
+        r = {"id": self.id, "token": b"tk", "nodes": self.nodes}
+        if self.peers:
+            r["values"] = self.peers
+            r["BFsd"] = bytes(self.bf)
+            r["BFpe"] = bytes(256)
+        self.transport.sendto(btdht.bencode({"t": q[b"t"], "y": "r", "r": r}), addr)
+
+
+def socket_bytes(ip, port):
+    import socket
+
+    return socket.inet_aton(ip) + port.to_bytes(2, "big")
+
+
+def test_btdht_counts_peers_and_seeds(monkeypatch):
+    from hashlinks import btdht
+
+    assert btdht.bdecode(b"d1:ai1e1:bl2:xyee") == {b"a": 1, b"b": [b"xy"]}
+    with pytest.raises(btdht.BencodeError):
+        btdht.bdecode(b"d1:ai1e")
+    bf = bytearray(256)
+    for i in range(200):
+        btdht.bloom_add(bf, f"10.0.{i // 250}.{i % 250 + 1}")
+    assert 180 <= btdht.bloom_estimate(bf) <= 220 and btdht.bloom_estimate(bytearray(256)) == 0
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        seeds = [f"192.0.2.{i}" for i in range(1, 6)]
+        near = FakeDHTNode(peers=[("192.0.2.1", 6881), ("192.0.2.2", 6881), ("198.51.100.7", 51413)], seeds=seeds)
+        t2, _ = await loop.create_datagram_endpoint(lambda: near, local_addr=("127.0.0.1", 0))
+        near_addr = t2.get_extra_info("sockname")
+        boot = FakeDHTNode(nodes=near.id + socket_bytes(*near_addr))
+        t1, _ = await loop.create_datagram_endpoint(lambda: boot, local_addr=("127.0.0.1", 0))
+        monkeypatch.setenv("HASHLINKS_BT_BOOTSTRAP", f"127.0.0.1:{t1.get_extra_info('sockname')[1]}")
+        try:
+            got = await btdht.swarm("ab" * 20, timeout=5)
+        finally:
+            t1.close()
+            t2.close()
+        assert got["peers"] == 3 and got["seeds"] == 5 and got["downloaders"] == 0 and got["nodes"] == 2
+        q = near.asked[0]
+        assert q[b"q"] == b"get_peers" and q[b"ro"] == 1 and q[b"a"][b"scrape"] == 1
+        assert q[b"a"][b"info_hash"] == bytes.fromhex("ab" * 20)
+        assert "about 5 seeding" in btdht.describe(got)
+        monkeypatch.setenv("HASHLINKS_BT_BOOTSTRAP", "")
+        assert btdht.describe(await btdht.swarm("ab" * 20, timeout=1)) == "BitTorrent's network didn't answer"
+
+    run(go())
+
+
+def test_seeders_refuse_tor(home):
+    with pytest.raises(SystemExit) as e:
+        hl.main(["lookup", "sha256:" + "a" * 64, "--seeders", "--tor"])
+    assert "UDP" in str(e.value)

@@ -9,6 +9,9 @@
   into a folder under the torrent's name for seeding. Links you confirmed
   go in as web seeds.
 - `lookup` marks magnet links that are the standard torrent of your copy.
+- `--seeders` on `lookup` and `torrent` asks BitTorrent's DHT how many
+  peers each torrent has now, and estimates how many are seeding (BEP 33),
+  without connecting to them or announcing you.
 - `restore` lists magnet links when no web link works.
 - A second public node, at 129.146.240.142.
 

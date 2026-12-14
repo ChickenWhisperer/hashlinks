@@ -1473,6 +1473,27 @@ async def lookup_plugin_links(lookups, hashes, size, known=(), allow_private=Fal
     return out
 
 
+async def count_seeders(links):
+    """Ask BitTorrent's network how many peers each magnet link's torrent has now."""
+    from . import btdht
+    from . import torrent as tt
+
+    for lk in links:
+        ih = tt.magnet_infohash(lk["url"])
+        if not ih:
+            continue
+        try:
+            said = btdht.describe(await btdht.swarm(ih))
+        except OSError as e:
+            said = f"couldn't ask BitTorrent's network ({e})"
+        lk["note"] = f"{lk['note']}; {said}" if lk.get("note") else said
+
+
+def seeders_need_no_tor(args):
+    if getattr(args, "seeders", False) and getattr(args, "tor", None):
+        sys.exit("--seeders asks BitTorrent's network directly over UDP, which Tor can't carry. Leave out one of them.")
+
+
 def mark_standard_torrents(links, path, size):
     """Note which magnet links are the standard torrent of this very file (see TORRENTS.md)."""
     from . import torrent as tt
@@ -1489,6 +1510,7 @@ def mark_standard_torrents(links, path, size):
 
 
 async def cmd_lookup(args):
+    seeders_need_no_tor(args)
     db = LocalDB()
     lookups = chosen_plugins(args.plugins, "lookup", args.use, args.skip)
     targets, from_folders = [], set()
@@ -1530,6 +1552,8 @@ async def cmd_lookup(args):
             print("  no known links")
             continue
         mark_standard_torrents(links, path, size)
+        if args.seeders:
+            await count_seeders(links)
         for lk in links:
             state = f"checked {fmt_time(lk['checked'])}" if lk.get("checked") else "unchecked"
             extra = [state] + ([f"held by {lk['holders']} node(s)"] if lk.get("holders") else [])
@@ -2078,6 +2102,7 @@ async def cmd_restore(args):
 async def cmd_torrent(args):
     from . import torrent as tt
 
+    seeders_need_no_tor(args)
     files = []
     for t in args.target:
         if os.path.isdir(t):
@@ -2119,6 +2144,10 @@ async def cmd_torrent(args):
         print(path)
         print(f"  torrent: {tfile}")
         print(f"  magnet:  {link}")
+        if args.seeders:
+            found = [{"url": link}]
+            await count_seeders(found)
+            print(f"  {found[0]['note']}")
         if args.seed_dir:
             dest = os.path.join(args.seed_dir, hx)
             if not os.path.lexists(dest):
@@ -2347,6 +2376,11 @@ def main(argv=None):
     p = sub.add_parser("lookup", help="find where files can be downloaded")
     p.add_argument("target", nargs="+", help="files, folders, or hashes (sha256:..., sha1:... or bare hex)")
     p.add_argument("--check", action="store_true", help="download each link now and confirm it")
+    p.add_argument(
+        "--seeders",
+        action="store_true",
+        help="ask BitTorrent's network how many peers each torrent has (it sees your address and the torrent)",
+    )
     choose(p, "lookup")
     net(p)
     p = sub.add_parser("add", help="share where one file can be downloaded")
@@ -2384,6 +2418,11 @@ def main(argv=None):
     )
     p.add_argument("--tracker", action="append", metavar="URL", help="add a tracker (the torrent works without)")
     p.add_argument("--announce", action="store_true", help="share the magnet links on the network")
+    p.add_argument(
+        "--seeders",
+        action="store_true",
+        help="ask BitTorrent's network how many peers each torrent has (it sees your address and the torrent)",
+    )
     net(p)
     p = sub.add_parser("node", help="run a node that serves others and keeps your links alive")
     p.add_argument("--host", default="0.0.0.0")

@@ -35,9 +35,19 @@ Any tool can follow these rules; `hashlinks torrent` does.
   as web seeds (BEP 19), so a client can download from those sites too, and
   checks every piece as it does.
 
-A matching magnet link only proves the torrent describes your file. It
-says nothing about whether anyone is seeding it, so hashlinks never counts
-a magnet link toward "safe to delete".
+A matching magnet link only proves the torrent describes your file. To see
+whether anyone has it, add `--seeders`:
+
+    hashlinks lookup talk.mkv --seeders
+
+asks BitTorrent's own network (the mainline DHT) for the torrent's peers,
+and for a scrape (BEP 33), which estimates how many of them are seeding
+without connecting to anyone. hashlinks only asks; it never announces you
+as a peer. The nodes you ask do see your address and the torrent, and it
+uses UDP, so it can't go through Tor.
+
+Seeders come and go, so a seeder count is a snapshot, and hashlinks never
+counts a magnet link toward "safe to delete".
 
 ## Seeding one
 
