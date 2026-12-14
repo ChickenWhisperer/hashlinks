@@ -16,6 +16,11 @@
   index (every `.deb` and its hash) and `pypi` reads PyPI's published
   hashes for the most downloaded Python packages. The seed list now has
   about 250,000 files, including Node.js, Linux Mint and FreeBSD releases.
+- Torrents as a source: `lookup --torrents` finds torrents that hold your
+  file, made by anyone, by hashing its first piece, then confirms every
+  piece against your copy. `import torrents URL` shares the files inside a
+  published `.torrent`, and `import checksums` adds the magnet link of a
+  disk image's `.torrent` when one is published beside it.
 - A node no longer copies a hash to other nodes when it arrived in the last
   12 hours, since whoever sent it is copying it too.
 

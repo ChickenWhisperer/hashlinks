@@ -205,6 +205,7 @@ anyone can add their own (see PLUGINS.md).
     hashlinks import commons "Category name"
     hashlinks import packages https://deb.debian.org/debian/dists/trixie/main/binary-amd64/Packages.xz
     hashlinks import pypi top:1000
+    hashlinks import torrents https://releases.ubuntu.com/26.04/ubuntu-26.04-live-server-amd64.iso.torrent
     hashlinks node                   # serve others and keep your links alive
     hashlinks plugins                # the plugins that find links, and which are on
 
@@ -238,6 +239,13 @@ Looks a file up by SHA-256 and SHA-1, so it finds both links people added
 and links imported from archive indexes (which publish SHA-1). Takes files,
 folders (every file in them, listing the ones with links) or hashes (`sha256:...`, `sha1:...`, or bare hex). `--check` downloads each
 link now and confirms it.
+
+`--torrents` also finds torrents that hold the file, even ones made by
+someone else with their own names and piece sizes. It hashes the start of
+your copy the way a torrent would, finds .torrent files shared under that
+hash, and checks every piece against your file before it shows a magnet
+link. Only the small .torrent files are downloaded. `add FILE MAGNET`
+shares one it found under the file's own hash.
 
 `lookup` and `safe` can also ask outside services by hash, through lookup
 plugins. These are off unless you name them with `--use`, because they tell
@@ -291,6 +299,10 @@ downloading them. Each source is an import plugin:
   the files in `/var/cache/apt/archives`.
 - `pypi top:N` or `pypi NAME,NAME`: the files of each Python package's
   newest release on PyPI, for the N most downloaded or the ones named.
+- `torrents ADDRESS`: the files inside a `.torrent` published on the web,
+  so `lookup --torrents` can find them from a copy of the file. `checksums`
+  also does this for a disk image that has a `NAME.torrent` beside it, and
+  adds its magnet link.
 
 `contrib/seeds.txt` lists sources to start with, and `contrib/seed.sh`
 imports them all.

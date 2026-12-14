@@ -65,7 +65,10 @@ RATE_WINDOW = 60  # seconds the store limit counts over
 STORE_PACE = 180  # stores a minute sent to a node that hasn't said its limit (older nodes took 200)
 BUSY = "too many stores, slow down"
 DEFAULT_PORT = 4747
-HASH_KINDS = {"sha256": 64, "sha1": 40}
+HASH_KINDS = {"sha256": 64, "sha1": 40}  # hashes of a whole file
+# keys that point at places to look rather than at a file: "btpiece" maps a torrent file's first piece to
+# the .torrent that lists it (see torrent.py); its links are .torrent files, not the file itself
+INDEX_KINDS = {"btpiece": 64}
 LINK_SCHEMES = {"http", "https", "magnet", "ipfs", "ed2k"}
 SECRET_PARAMS = {
     "token",
@@ -156,7 +159,8 @@ def parse_hash(s):
     else:
         hx = s
         kind = {64: "sha256", 40: "sha1"}.get(len(s))
-    if kind in HASH_KINDS and is_hex(hx, HASH_KINDS[kind]):
+    kinds = HASH_KINDS | INDEX_KINDS
+    if kind in kinds and is_hex(hx, kinds[kind]):
         return kind, hx
     return None
 
@@ -568,6 +572,7 @@ BUILTIN_PLUGINS = [
     "checksums",
     "packages",
     "pypi",
+    "torrents",
 ]
 ENTRY_POINT_GROUP = "hashlinks.plugins"
 
@@ -1654,6 +1659,53 @@ def mark_standard_torrents(links, path, size):
         lk["note"] = "the standard torrent of this file" if tt.magnet_infohash(lk["url"]) == ih else "a torrent"
 
 
+def fetch_torrent(url, timeout=30):
+    """Download and read a small .torrent file, directly (never through Tor)."""
+    from . import torrent as tt
+
+    if link_problem(url) or not downloadable(url):
+        raise tt.TorrentError("not a web address")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with opener.open(req, timeout=timeout) as resp:
+        data = resp.read(tt.MAX_TORRENT + 1)
+    if len(data) > tt.MAX_TORRENT:
+        raise tt.TorrentError("too big to be a .torrent file")
+    return tt.parse_torrent(data)
+
+
+async def torrent_copies(node, path, size, hashes, fetch=fetch_torrent):
+    """Torrents that hold this very file, found by its first piece and confirmed against every piece
+    of your copy, so nothing is downloaded but the .torrent files. Returns (magnet links found,
+    .torrent addresses that couldn't be read)."""
+    from . import torrent as tt
+
+    loop = asyncio.get_running_loop()
+    keys = await loop.run_in_executor(None, tt.local_keys, path, size, hashes.get("sha1"))
+    out, seen = [], set()
+    for key in sorted(keys):
+        for lk in await node.lookup(dht_key("btpiece", key)):
+            if lk["url"] in seen:
+                continue
+            seen.add(lk["url"])
+            try:
+                t = await loop.run_in_executor(None, fetch, lk["url"])
+            except Exception as e:
+                out.append({"url": lk["url"], "checked": None, "note": f"couldn't read that torrent ({e})"})
+                continue
+            for f, k in tt.torrent_keys(t):
+                if k != key:
+                    continue
+                ok, rest = await loop.run_in_executor(None, tt.verify_file, t, f, path)
+                if not ok:
+                    continue
+                note = "its pieces match your file" + (f", except the last {rest} bytes" if rest else "")
+                out.append({"url": tt.magnet_for(t, f), "checked": None, "via": "torrent", "note": note})
+    return [lk for lk in out if lk["url"].startswith("magnet:")], [
+        lk for lk in out if not lk["url"].startswith("magnet:")
+    ]
+
+
 async def cmd_lookup(args):
     seeders_need_no_tor(args)
     db = LocalDB()
@@ -1682,10 +1734,18 @@ async def cmd_lookup(args):
             continue
         links = await node.lookup_file(hashes)
         links += await lookup_plugin_links(lookups, hashes, size, links, args.allow_private)
+        if args.torrents and path:
+            found, broken = await torrent_copies(node, path, size, hashes)
+            known = {lk["url"] for lk in links}
+            links += [lk for lk in found if lk["url"] not in known]
+        else:
+            broken = []
         if not links and target in from_folders:
             unknown += 1
             continue
         print(f"{path or target}")
+        for lk in broken:
+            print(f"  skipped {lk['url']}: {lk['note']}")
         if args.check and size is not None:
             for lk in links:
                 res = check_link(lk["url"], hashes, size, max_bytes=args.max_check, local=path)
@@ -2592,6 +2652,11 @@ def main(argv=None):
         "--seeders",
         action="store_true",
         help="ask BitTorrent's network how many peers each torrent has (it sees your address and the torrent)",
+    )
+    p.add_argument(
+        "--torrents",
+        action="store_true",
+        help="also find torrents that hold the file, by its first piece, and confirm them against your copy",
     )
     choose(p, "lookup")
     net(p)

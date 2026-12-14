@@ -947,6 +947,7 @@ def test_builtin_plugins_load():
         "checksums": "import",
         "packages": "import",
         "pypi": "import",
+        "torrents": "import",
     }
     scans = [p.name for p in hl.chosen_plugins(plugins, "scan")]
     assert scans == ["system-tags", "firefox", "chromium", "git"]
@@ -1411,7 +1412,12 @@ def test_checksum_lists():
         return sizes.get(url.rsplit("/", 1)[1], (None, False))
 
     got = list(
-        checksums.checksum_records("https://cdimage.example.org/release/SHA256SUMS", fetch=lambda u: text, head=head)
+        checksums.checksum_records(
+            "https://cdimage.example.org/release/SHA256SUMS",
+            fetch=lambda u: text,
+            head=head,
+            get_torrent=lambda u: None,
+        )
     )
     base = "https://cdimage.example.org/release/"
     assert got == [
@@ -1845,3 +1851,144 @@ def test_replicate_skips_fresh_hashes():
             await stop_all([a, b])
 
     run(go())
+
+
+def _multi_torrent(parts, plen):
+    """A multi-file .torrent for [(path, bytes, is_padding)], with real piece hashes."""
+    from hashlinks import torrent as tt
+
+    blob = b"".join(data for _p, data, _pad in parts)
+    pieces = b"".join(hashlib.sha1(blob[i : i + plen]).digest() for i in range(0, len(blob), plen))
+    files = []
+    for path, data, pad in parts:
+        f = {"length": len(data), "path": path.split("/")}
+        if pad:
+            f["attr"] = "p"
+        files.append(f)
+    info = {"name": "bundle", "piece length": plen, "pieces": pieces, "files": files}
+    return tt.bencode({"announce": "udp://tracker.example:6969/announce", "info": info}), tt.infohash(info)
+
+
+def test_matching_files_inside_torrents(tmp_path):
+    from hashlinks import torrent as tt
+
+    plen = 1 << 14
+    a = os.urandom(plen * 2 + 500)  # followed by padding, so all of it can be checked
+    b = os.urandom(plen + 100)  # runs straight into c, so its last 100 bytes can't be
+    c = os.urandom(3000)  # the torrent's last piece
+    pad = b"\0" * (plen - 500)
+    data, ih = _multi_torrent(
+        [("a.bin", a, False), (".pad/1", pad, True), ("b.bin", b, False), ("c.bin", c, False)], plen
+    )
+    t = tt.parse_torrent(data)
+    assert t["infohash"] == ih and t["trackers"] == ["udp://tracker.example:6969/announce"]
+    keyed = {f["path"]: k for f, k in tt.torrent_keys(t)}
+    assert set(keyed) == {"a.bin", "b.bin"}  # c doesn't start at the start of a piece
+    for name, blob in (("a.bin", a), ("b.bin", b)):
+        p = tmp_path / name
+        p.write_bytes(blob)
+        sha1 = hashlib.sha1(blob).hexdigest()
+        assert keyed[name] in tt.local_keys(str(p), len(blob), sha1)
+    fa = next(f for f in t["files"] if f["path"] == "a.bin")
+    fb = next(f for f in t["files"] if f["path"] == "b.bin")
+    assert tt.verify_file(t, fa, str(tmp_path / "a.bin")) == (True, 0)
+    assert tt.verify_file(t, fb, str(tmp_path / "b.bin")) == (True, 100)
+    bad = tmp_path / "bad.bin"
+    bad.write_bytes(a[:-1] + bytes([a[-1] ^ 1]))
+    assert tt.verify_file(t, fa, str(bad)) == (False, 0)
+    link = tt.magnet_for(t, fb)
+    assert tt.magnet_infohash(link) == ih and "so=2" in link
+    # a whole small file that is a single-file torrent is found by its SHA-1 alone
+    small = tmp_path / "small.txt"
+    small.write_bytes(b"hello torrents")
+    info, _hx = tt.standard_info(str(small), small.stat().st_size)
+    single = tt.parse_torrent(tt.torrent_bytes(info))
+    [(f, k)] = tt.torrent_keys(single)
+    assert k in tt.local_keys(str(small), small.stat().st_size, hashlib.sha1(b"hello torrents").hexdigest())
+    assert tt.magnet_for(single).endswith(f"xl={len(b'hello torrents')}")
+    for junk in (b"", b"not a torrent", b"d4:infod4:name1:xee", data[:-5]):
+        with pytest.raises(tt.TorrentError):
+            tt.parse_torrent(junk)
+
+
+def test_lookup_finds_torrent_copies(tmp_path):
+    from hashlinks import torrent as tt
+    from hashlinks.plugins import torrents
+
+    plen = 1 << 14
+    mine = os.urandom(plen * 3)
+    other = os.urandom(5000)
+    data, ih = _multi_torrent([("dir/mine.mkv", mine, False), ("other.txt", other, False)], plen)
+    url = "https://torrents.example/bundle.torrent"
+    recs = list(torrents.torrent_records(url, fetch=lambda u: data))
+    # other.txt starts a piece and ends the torrent, so it can be matched too
+    assert [r[1] for r in recs] == [
+        {"url": url, "size": len(mine), "via": "torrent"},
+        {"url": url, "size": len(other), "via": "torrent"},
+    ]
+    path = tmp_path / "mine.mkv"
+    path.write_bytes(mine)
+    hashes = {"sha256": hashlib.sha256(mine).hexdigest(), "sha1": hashlib.sha1(mine).hexdigest()}
+
+    async def go():
+        nodes = await make_net(5)
+        try:
+            for label, link in recs:
+                assert await nodes[1].announce(label, [link])
+            found, broken = await hl.torrent_copies(
+                nodes[3], str(path), len(mine), hashes, fetch=lambda u: tt.parse_torrent(data)
+            )
+            assert broken == []
+            assert [tt.magnet_infohash(lk["url"]) for lk in found] == [ih]
+            assert "so=0" in found[0]["url"] and found[0]["note"] == "its pieces match your file"
+            # a changed copy isn't matched
+            path.write_bytes(mine[:-1] + b"x")
+            found, _ = await hl.torrent_copies(
+                nodes[3], str(path), len(mine), hashes, fetch=lambda u: tt.parse_torrent(data)
+            )
+            assert found == []
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+def test_checksum_list_adds_torrents_published_next_to_images(tmp_path):
+    from hashlinks import torrent as tt
+    from hashlinks.plugins import checksums
+
+    iso = os.urandom(40000)
+    f = tmp_path / "distro.iso"
+    f.write_bytes(iso)
+    info, hx = tt.standard_info(str(f), len(iso))
+    info["name"] = "distro.iso"
+    t = tt.parse_torrent(tt.torrent_bytes(info, ["https://tracker.example/announce"]))
+    text = f"{hx}  distro.iso\n{'b' * 64}  notes.txt\n"
+    asked = []
+
+    def get_torrent(url):
+        asked.append(url)
+        return t
+
+    recs = list(
+        checksums.checksum_records(
+            "https://dl.example/rel/SHA256SUMS",
+            fetch=lambda u: text,
+            head=lambda u: (len(iso) if u.endswith(".iso") else 9, False),
+            get_torrent=get_torrent,
+        )
+    )
+    assert asked == ["https://dl.example/rel/distro.iso"]  # only disk images are asked about
+    urls = [link["url"] for _label, link in recs]
+    assert urls[0] == "https://dl.example/rel/distro.iso"
+    assert tt.magnet_infohash(urls[1]) == t["infohash"] and recs[1][0] == f"sha256:{hx}"
+    assert recs[2][0].startswith("btpiece:") and urls[2] == "https://dl.example/rel/distro.iso.torrent"
+    assert urls[3] == "https://dl.example/rel/notes.txt"
+    # a torrent of something else (another size) is left out
+    t2 = dict(t, total=1)
+    assert (
+        checksums.torrent_records_for(
+            f"sha256:{hx}", "https://x.example/distro.iso", len(iso), "distro.iso", lambda u: t2
+        )
+        == []
+    )

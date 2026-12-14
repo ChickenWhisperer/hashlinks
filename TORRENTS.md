@@ -66,3 +66,26 @@ change the infohash.
 
 If you later `hashlinks free` the file, the link in the seeding folder stops
 working and so does the seeding, so seed the files you intend to keep.
+
+## Other people's torrents
+
+Most torrents don't follow these rules, and a torrent never says its files'
+SHA-256, so hashlinks finds them another way. A file that starts at the start
+of a piece (every single-file torrent, the first file of any torrent, and
+files after padding) has a first piece that your own copy can reproduce:
+hash its first 16 KiB, 32 KiB and so on up to 64 MiB, and one of those is
+the torrent's first piece hash.
+
+- `hashlinks import torrents URL` and `import checksums` (for disk images
+  with a `.torrent` beside them) share each such file under a `btpiece:` key:
+  a hash of the piece size, the file's length and its first piece hash. The
+  link stored there is the `.torrent` file's address.
+- `hashlinks lookup FILE --torrents` works out the same keys from your copy,
+  downloads the `.torrent` files it finds, and compares every piece with your
+  file. Only a full match is shown, as a magnet link that selects just that
+  file. If the file's last piece is shared with the next file, those last
+  bytes can't be compared, and lookup says how many.
+
+This doesn't use v2 torrents' per-file hashes yet, and files in the middle
+of a multi-file torrent without padding can't be found, because they don't
+start where a piece does.
