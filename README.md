@@ -250,12 +250,20 @@ shares one it found under the file's own hash.
 
 `lookup` and `safe` can also ask outside services by hash, through lookup
 plugins. These are off unless you name them with `--use`, because they tell
-that service the hashes of your files. The one that comes with hashlinks:
+that service the hashes of your files. The ones that come with hashlinks:
 
 - `software-heritage`: Software Heritage, the archive of public source
   code. Its anonymous limit is about 120 requests an hour.
+- `wikimedia`: Wikimedia Commons, the media library behind Wikipedia,
+  asked by each file's SHA-1.
 
     hashlinks safe ~/src --use software-heritage
+    hashlinks lookup ~/Pictures --use wikimedia
+
+`lookup` shares the links these plugins find, so the next person to look
+the file up gets it from the network without asking that service again.
+The network slowly learns what people actually look for. `--no-share`
+turns that off.
 
 ### add and scan
 

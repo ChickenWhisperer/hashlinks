@@ -25,6 +25,11 @@
   disk image's `.torrent` when one is published beside it.
 - A node no longer copies a hash to other nodes when it arrived in the last
   12 hours, since whoever sent it is copying it too.
+- `lookup` now shares the links its lookup plugins find, so the next lookup
+  gets them from the network instead of asking that service again.
+  `--no-share` turns it off.
+- New lookup plugin `wikimedia`: asks Wikimedia Commons for each file by
+  its SHA-1.
 
 ## 0.4.0 (2026-12-14)
 

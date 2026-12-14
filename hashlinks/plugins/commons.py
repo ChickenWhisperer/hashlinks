@@ -1,15 +1,21 @@
-"""Files in a Wikimedia Commons category, with the SHA-1 and size Commons publishes."""
+"""Wikimedia Commons: files in a category, with the SHA-1 and size Commons publishes, and
+looking a single file up by its SHA-1."""
 
 import os
 import time
+import urllib.error
 import urllib.parse
 
-from hashlinks import ImportPlugin, get_json, is_hex, link_problem
+from hashlinks import ImportPlugin, LookupPlugin, get_json, is_hex, link_problem
+
+
+def api_base():
+    return os.environ.get("HASHLINKS_COMMONS_API", "https://commons.wikimedia.org/w/api.php")
 
 
 def commons_records(category, limit=1000):
     """Files in a Wikimedia Commons category, each with the SHA-1 and size Commons publishes."""
-    base = os.environ.get("HASHLINKS_COMMONS_API", "https://commons.wikimedia.org/w/api.php")
+    base = api_base()
     title = category if category.lower().startswith("category:") else f"Category:{category}"
     params = {
         "action": "query",
@@ -48,4 +54,61 @@ class Commons(ImportPlugin):
         return commons_records(what, limit=limit)
 
 
-PLUGINS = [Commons]
+def commons_urls(sha1, size=None):
+    """Commons files with this SHA-1 (and this size, when it's known), in one request."""
+    params = {
+        "action": "query",
+        "format": "json",
+        "list": "allimages",
+        "aisha1": sha1,
+        "aiprop": "url|size|sha1",
+        "ailimit": "10",
+    }
+    data = get_json(f"{api_base()}?{urllib.parse.urlencode(params)}", timeout=30)
+    out = []
+    for img in ((data.get("query") or {}).get("allimages") or []) if isinstance(data, dict) else []:
+        url = img.get("url")
+        if img.get("sha1") != sha1 or not isinstance(url, str) or not url.startswith("https://"):
+            continue
+        if size is not None and img.get("size") != size:
+            continue
+        if not link_problem(url):
+            out.append(url)
+    return out
+
+
+class Wikimedia(LookupPlugin):
+    name = "wikimedia"
+    description = "asks Wikimedia Commons whether it has each file (sends it the file's SHA-1)"
+
+    def __init__(self):
+        self.asked = self.found = 0
+        self.stopped = None
+
+    def urls_for_hashes(self, hashes, size):
+        sha1 = hashes.get("sha1")
+        if self.stopped or not is_hex(sha1, 40):
+            return []
+        self.asked += 1
+        try:
+            urls = commons_urls(sha1.lower(), size)
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                self.stopped = "it asked us to slow down, so the rest weren't asked"
+            else:
+                self.stopped = f"it answered {e.code}, so the rest weren't asked"
+            return []
+        except (OSError, ValueError) as e:
+            self.stopped = f"it couldn't be reached ({e}), so the rest weren't asked"
+            return []
+        self.found += bool(urls)
+        return urls
+
+    def summary(self):
+        if not self.asked:
+            return None
+        line = f"{self.name}: has {self.found} of {self.asked} file(s) asked about"
+        return line + (f"; {self.stopped}" if self.stopped else "")
+
+
+PLUGINS = [Commons, Wikimedia]

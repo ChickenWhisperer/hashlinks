@@ -10,6 +10,7 @@ import struct
 import sys
 import threading
 import time
+import urllib.parse
 
 import pytest
 
@@ -944,6 +945,7 @@ def test_builtin_plugins_load():
         "software-heritage": "lookup",
         "wayback": "import",
         "commons": "import",
+        "wikimedia": "lookup",
         "checksums": "import",
         "packages": "import",
         "pypi": "import",
@@ -1029,9 +1031,16 @@ def test_user_plugins(home, web, capsys, tmp_path, monkeypatch):
             boot = f"127.0.0.1:{nodes[0].port}"
             loop = asyncio.get_running_loop()
             args = ["lookup", str(folder / "file.bin"), "--use", "mirror", "--bootstrap", boot, "--allow-private"]
-            await loop.run_in_executor(None, hl.main, args)
+            await loop.run_in_executor(None, hl.main, args + ["--no-share"])
             out = capsys.readouterr().out
             assert out.count(base + "/file.bin") == 1 and "from mirror" in out and "user:pw" not in out
+            assert "Shared" not in out
+            await loop.run_in_executor(None, hl.main, args)
+            assert "Shared 1 link(s) the plugins found" in capsys.readouterr().out
+            # the next lookup gets it from the network, without asking the plugin
+            await loop.run_in_executor(None, hl.main, args[:2] + args[4:])
+            out = capsys.readouterr().out
+            assert base + "/file.bin" in out and "held by" in out and "from mirror" in out
             args = ["safe", str(folder), "--use", "mirror", "--min-sites", "1", "--bootstrap", boot, "--allow-private"]
             await loop.run_in_executor(None, hl.main, args)
             out = capsys.readouterr().out
@@ -1079,6 +1088,50 @@ def test_software_heritage(monkeypatch):
         assert swh.urls_for_hashes({"sha256": "cd" * 32}, 3) == []
         assert swh.urls_for_hashes({"sha256": "ab" * 32}, 3) == []  # stopped asking after the limit
         assert "limit" in swh.summary()
+    finally:
+        srv.shutdown()
+
+
+class CommonsHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        sha1 = q.get("aisha1", [""])[0]
+        if sha1 == "ee" * 20:
+            self.send_response(429)
+            self.end_headers()
+            return
+        images = []
+        if sha1 == "ab" * 20:
+            images = [
+                {"name": "A.jpg", "url": "https://upload.wikimedia.org/a/A.jpg", "size": 3, "sha1": sha1},
+                {"name": "B.jpg", "url": "https://upload.wikimedia.org/b/B.jpg", "size": 9, "sha1": sha1},
+                {"name": "C.jpg", "url": "https://upload.wikimedia.org/c/C.jpg", "size": 3, "sha1": "00" * 20},
+            ]
+        body = json.dumps({"query": {"allimages": images}}).encode()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+def test_wikimedia_lookup(monkeypatch):
+    srv = http.server.HTTPServer(("127.0.0.1", 0), CommonsHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("HASHLINKS_COMMONS_API", f"http://127.0.0.1:{srv.server_port}/w/api.php")
+        wm = commons.Wikimedia()
+        # only the file with the same SHA-1 and size
+        assert wm.urls_for_hashes({"sha256": "cd" * 32, "sha1": "ab" * 20}, 3) == [
+            "https://upload.wikimedia.org/a/A.jpg"
+        ]
+        assert wm.urls_for_hashes({"sha256": "cd" * 32}, 3) == []  # no SHA-1, nothing asked
+        assert wm.urls_for_hashes({"sha1": "12" * 20}, 3) == []
+        assert wm.summary() == "wikimedia: has 1 of 2 file(s) asked about"
+        assert wm.urls_for_hashes({"sha1": "ee" * 20}, 3) == []
+        assert wm.urls_for_hashes({"sha1": "ab" * 20}, 3) == []  # stopped asking
+        assert "slow down" in wm.summary()
     finally:
         srv.shutdown()
 

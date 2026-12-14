@@ -1624,6 +1624,27 @@ async def lookup_plugin_links(lookups, hashes, size, known=(), allow_private=Fal
     return out
 
 
+async def share_plugin_finds(node, hashes, size, found):
+    """Announce links that lookup plugins found, so the next lookup gets them from the network
+    without asking those sites again. Links that --check found don't match are left out.
+    Returns how many links a node took."""
+    kind = next((k for k in ("sha256", "sha1") if hashes.get(k)), None)
+    if not kind:
+        return 0
+    links = [
+        {"url": lk["url"], "checked": lk["checked"], "size": size, "via": lk["via"]}
+        for lk in found
+        if not lk.get("note") or lk.get("checked")
+    ]
+    if not links:
+        return 0
+    try:
+        took = await node.announce(f"{kind}:{hashes[kind]}", links)
+    except (OSError, ValueError):
+        return 0
+    return len(links) if took else 0
+
+
 async def count_seeders(links):
     """Ask BitTorrent's network how many peers each magnet link's torrent has now."""
     from . import btdht
@@ -1725,7 +1746,7 @@ async def cmd_lookup(args):
             targets.append(target)
     if not targets:
         sys.exit("Nothing to look up.")
-    unknown = looked = with_links = 0
+    unknown = looked = with_links = shared = 0
     node = await client_node(args, db)
     for target in targets:
         try:
@@ -1734,7 +1755,8 @@ async def cmd_lookup(args):
             print(f"skipped {target}: can't read it ({e})")
             continue
         links = await node.lookup_file(hashes)
-        links += await lookup_plugin_links(lookups, hashes, size, links, args.allow_private)
+        from_plugins = await lookup_plugin_links(lookups, hashes, size, links, args.allow_private)
+        links += from_plugins
         if args.torrents and path:
             found, broken = await torrent_copies(node, path, size, hashes)
             known = {lk["url"] for lk in links}
@@ -1758,6 +1780,8 @@ async def cmd_lookup(args):
                         db.set_stamps("sha256:" + hashes["sha256"], lk["url"], res.stamps)
                     lk["checked"] = time.time() if res.ok else None
                     lk["note"] = "matches now" if res.ok else res.reason
+        if from_plugins and not args.no_share:
+            shared += await share_plugin_finds(node, hashes, size, from_plugins)
         if not links:
             print("  no known links")
             continue
@@ -1780,6 +1804,8 @@ async def cmd_lookup(args):
         line = call_plugin(lp, "summary")
         if line:
             print(line)
+    if shared:
+        print(f"Shared {shared} link(s) the plugins found, so the next lookup finds them on the network.")
 
 
 def progress(i, n, what):
@@ -2661,6 +2687,11 @@ def main(argv=None):
         "--torrents",
         action="store_true",
         help="also find torrents that hold the file, by its first piece, and confirm them against your copy",
+    )
+    p.add_argument(
+        "--no-share",
+        action="store_true",
+        help="don't share the links lookup plugins find (by default they're shared, so the next lookup is quicker)",
     )
     choose(p, "lookup")
     net(p)
