@@ -1107,7 +1107,7 @@ class CommonsHandler(http.server.BaseHTTPRequestHandler):
         images = []
         if sha1 == "ab" * 20:
             images = [
-                {"name": "A.jpg", "url": "https://upload.wikimedia.org/a/A.jpg", "size": 3, "sha1": sha1},
+                {"url": "https://upload.wikimedia.org/a/A.jpg?utm_source=x&utm_content=y", "size": 3, "sha1": sha1},
                 {"name": "B.jpg", "url": "https://upload.wikimedia.org/b/B.jpg", "size": 9, "sha1": sha1},
                 {"name": "C.jpg", "url": "https://upload.wikimedia.org/c/C.jpg", "size": 3, "sha1": "00" * 20},
             ]

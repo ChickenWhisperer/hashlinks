@@ -13,6 +13,13 @@ def api_base():
     return os.environ.get("HASHLINKS_COMMONS_API", "https://commons.wikimedia.org/w/api.php")
 
 
+def plain_url(url):
+    """The address without the utm_ tracking tags Commons now adds, so every copy of a link looks the same."""
+    parts = urllib.parse.urlsplit(url)
+    keep = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True) if not k.startswith("utm_")]
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(keep)))
+
+
 def commons_records(category, limit=1000):
     """Files in a Wikimedia Commons category, each with the SHA-1 and size Commons publishes."""
     base = api_base()
@@ -33,6 +40,7 @@ def commons_records(category, limit=1000):
         for page in ((data.get("query") or {}).get("pages") or {}).values():
             for info in page.get("imageinfo") or []:
                 hx, url, size = info.get("sha1"), info.get("url"), info.get("size")
+                url = plain_url(url) if isinstance(url, str) else None
                 if is_hex(hx, 40) and url and not link_problem(url):
                     yield f"sha1:{hx}", {"url": url, "size": size if isinstance(size, int) else None, "via": "commons"}
                     n += 1
@@ -72,6 +80,7 @@ def commons_urls(sha1, size=None):
             continue
         if size is not None and img.get("size") != size:
             continue
+        url = plain_url(url)
         if not link_problem(url):
             out.append(url)
     return out
