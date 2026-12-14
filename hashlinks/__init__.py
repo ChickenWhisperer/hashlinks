@@ -2322,6 +2322,46 @@ async def cmd_import(args):
     print("They count as unchecked until someone downloads and confirms them.")
 
 
+async def cmd_held(args):
+    path = os.path.join(data_dir(), "held.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            records = json.load(f).get("records", [])
+    except (OSError, ValueError, AttributeError):
+        sys.exit(f"No node data at {path}. Run this on a computer that runs `hashlinks node`.")
+    now = time.time()
+    files, links, checked = set(), 0, 0
+    sites, sources = {}, {}
+    for r in records:
+        live = [lk for lk in r.get("links", []) if isinstance(lk, dict) and now - (lk.get("seen") or 0) < TTL]
+        if not live:
+            continue
+        files.add(r.get("hash"))
+        for lk in live:
+            links += 1
+            checked += bool(lk.get("checked"))
+            site = site_of(lk.get("url", ""))
+            sites[site] = sites.get(site, 0) + 1
+            via = lk.get("via") or "not named"
+            sources[via] = sources.get(via, 0) + 1
+            if args.list:
+                print(f"{r.get('hash')}\t{lk.get('url')}")
+    if args.list:
+        return
+    print(f"This node holds {len(files)} file(s) and {links} link(s); {checked} of the links were checked by someone.")
+    if sites:
+        top = sorted(sites.items(), key=lambda kv: -kv[1])[:10]
+        print("Most links point at: " + ", ".join(f"{site} ({n})" for site, n in top))
+        print(
+            "Where they came from: "
+            + ", ".join(f"{v} ({n})" for v, n in sorted(sources.items(), key=lambda kv: -kv[1]))
+        )
+    print(
+        "Each record is kept on the 20 nodes closest to its hash, so while the network has 20 nodes or fewer, "
+        "every node holds all of it. The node saves this every 10 minutes."
+    )
+
+
 async def cmd_plugins(args):
     by_kind = {"scan": "scan", "lookup": "lookup and safe", "import": "import"}
     for kind, used_by in by_kind.items():
@@ -2542,6 +2582,8 @@ def main(argv=None):
     )
     p.add_argument("--allow-private", action="store_true", help=argparse.SUPPRESS)
 
+    p = sub.add_parser("held", help="on a node: count the files and links it holds")
+    p.add_argument("--list", action="store_true", help="print every hash and link instead, one per line")
     p = sub.add_parser("plugins", help="list the plugins that find links")
 
     args = ap.parse_args(argv)
@@ -2559,6 +2601,7 @@ def main(argv=None):
         "import": cmd_import,
         "torrent": cmd_torrent,
         "node": cmd_node,
+        "held": cmd_held,
         "plugins": cmd_plugins,
     }[args.cmd]
     try:

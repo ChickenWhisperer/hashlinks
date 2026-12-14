@@ -1689,3 +1689,25 @@ def test_downloads_stop_early_and_rechecks_are_small(home, ranged, tmp_path):
             await stop_all(nodes)
 
     run(go())
+
+
+def test_held_counts_what_a_node_holds(home, capsys):
+    path = os.path.join(hl.data_dir(), "held.json")
+    with pytest.raises(SystemExit):
+        hl.main(["held"])
+
+    async def go():
+        a = await hl.Node(host="127.0.0.1", port=0, allow_private=True, held_path=path).start()
+        for hx, urls in (
+            ("ab" * 32, ["https://a.example.com/f", "https://b.example.org/f"]),
+            ("cd" * 32, ["https://a.example.com/g"]),
+        ):
+            a.accept(hl.dht_key("sha256", hx), [{"url": u, "via": "checksums"} for u in urls], "sha256:" + hx)
+        await a.stop()
+
+    run(go())
+    hl.main(["held"])
+    out = capsys.readouterr().out
+    assert "holds 2 file(s) and 3 link(s)" in out and "example.com (2)" in out and "checksums (3)" in out
+    hl.main(["held", "--list"])
+    assert capsys.readouterr().out.count("https://") == 3

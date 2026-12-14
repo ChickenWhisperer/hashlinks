@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `held`: on a node, counts the files and links it holds and which sites
+  they point at; `--list` prints them all.
+
 ## 0.4.0 (2026-12-14)
 
 - `torrent FILE`: makes the file's standard torrent, built by fixed rules

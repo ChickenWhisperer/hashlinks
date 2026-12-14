@@ -321,6 +321,11 @@ other nodes to connect back; if none can, it only asks and doesn't serve.
 links it holds for others. Links that clearly stopped serving the file are
 dropped. Off by default.
 
+`hashlinks held`, run on the node's computer, counts the files and links
+the node holds, and which sites they point at; `--list` prints every one.
+Each record lives on the 20 nodes closest to its hash, so while the
+network is 20 nodes or fewer, any node's count is the whole network's.
+
 To keep a node running, `contrib/hashlinks.service` is a systemd user
 service; the install steps are at the top of the file. RUNNING-A-NODE.md shows how to run
 one others can join, on a free cloud server.
