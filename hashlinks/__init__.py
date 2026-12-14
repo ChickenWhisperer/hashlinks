@@ -1473,6 +1473,21 @@ async def lookup_plugin_links(lookups, hashes, size, known=(), allow_private=Fal
     return out
 
 
+def mark_standard_torrents(links, path, size):
+    """Note which magnet links are the standard torrent of this very file (see TORRENTS.md)."""
+    from . import torrent as tt
+
+    mags = [lk for lk in links if tt.magnet_infohash(lk["url"]) and not lk.get("note")]
+    if not mags or not path or not size:
+        return
+    try:
+        ih = tt.infohash(tt.standard_info(path, size)[0])
+    except (OSError, ValueError):
+        return
+    for lk in mags:
+        lk["note"] = "the standard torrent of this file" if tt.magnet_infohash(lk["url"]) == ih else "a torrent"
+
+
 async def cmd_lookup(args):
     db = LocalDB()
     lookups = chosen_plugins(args.plugins, "lookup", args.use, args.skip)
@@ -1514,6 +1529,7 @@ async def cmd_lookup(args):
         if not links:
             print("  no known links")
             continue
+        mark_standard_torrents(links, path, size)
         for lk in links:
             state = f"checked {fmt_time(lk['checked'])}" if lk.get("checked") else "unchecked"
             extra = [state] + ([f"held by {lk['holders']} node(s)"] if lk.get("holders") else [])
@@ -2052,9 +2068,87 @@ async def cmd_restore(args):
             done += 1
         else:
             print("  no working link right now; the note stays so you can try again later")
+            for url in sorted(u for u in tried if u.lower().startswith("magnet:")):
+                print(f"  it may be on BitTorrent: {url}")
     print(f"Restored {done} of {len(records)} file(s), {fmt_size(got)} downloaded.")
     if done < len(records):
         sys.exit(1)
+
+
+async def cmd_torrent(args):
+    from . import torrent as tt
+
+    files = []
+    for t in args.target:
+        if os.path.isdir(t):
+            files += list(walk_files(t))
+        elif os.path.isfile(t):
+            files.append(t)
+        else:
+            print(f"skipped {t}: not a file or folder here")
+    if not files:
+        sys.exit("No files to make torrents of.")
+    out = args.out or "."
+    os.makedirs(out, exist_ok=True)
+    if args.seed_dir:
+        os.makedirs(args.seed_dir, exist_ok=True)
+    db = LocalDB()
+    web = {}  # links you confirmed yourself become web seeds
+    for h, u, _s, _c, st in db.mine():
+        if st in ("matches", "freed") and downloadable(u):
+            web.setdefault(h, []).append(u)
+    trackers = args.tracker or []
+    loop = asyncio.get_running_loop()
+    made = []
+    for i, path in enumerate(files, 1):
+        progress(i, len(files), "file(s) read")
+        try:
+            size = os.path.getsize(path)
+            if size == 0:
+                print(f"skipped {path}: it's empty")
+                continue
+            info, hx = await loop.run_in_executor(None, tt.standard_info, path, size)
+        except (OSError, ValueError) as e:
+            print(f"skipped {path}: {e}")
+            continue
+        label = "sha256:" + hx
+        link = tt.magnet(tt.infohash(info), hx, size, trackers)
+        tfile = os.path.join(out, os.path.basename(path) + ".torrent")
+        with open(tfile, "wb") as f:
+            f.write(tt.torrent_bytes(info, trackers, web.get(label, [])))
+        print(path)
+        print(f"  torrent: {tfile}")
+        print(f"  magnet:  {link}")
+        if args.seed_dir:
+            dest = os.path.join(args.seed_dir, hx)
+            if not os.path.lexists(dest):
+                try:
+                    os.symlink(os.path.abspath(path), dest)
+                except OSError as e:
+                    print(f"  couldn't link it into {args.seed_dir} ({e}); rename the file in your client instead")
+        made.append((label, link, size))
+    if not made:
+        sys.exit("No torrents made.")
+    print(
+        f"Made {len(made)} torrent(s). Each one is named after the file's SHA-256, so to seed one, "
+        + (
+            f"add it to your torrent client with {args.seed_dir} as the download folder."
+            if args.seed_dir
+            else "add it to your torrent client and rename its file to the real name, or use --seed-dir."
+        )
+    )
+    if not args.announce:
+        print("`--announce` shares the magnet links, so others can find the torrents by each file's hash.")
+        return
+    node = await client_node(args, db)
+    missed = 0
+    for label, link, size in made:
+        db.add_mine(label, link, size, None, "unchecked")
+        if not await node.announce(label, [{"url": link, "checked": None, "size": size}]):
+            missed += 1
+    print(f"Announced {len(made) - missed} magnet link(s).")
+    if missed:
+        print(f"No node took the links for {missed} file(s); a running `hashlinks node` will try again daily.")
 
 
 async def cmd_import(args):
@@ -2272,6 +2366,25 @@ def main(argv=None):
     p.add_argument("--limit", type=int, default=1000)
     p.add_argument("--dry-run", action="store_true", help="show what would be announced")
     net(p)
+    p = sub.add_parser(
+        "torrent",
+        help="make the standard torrent of each file, so everyone seeding it shares one swarm",
+        description=(
+            "Make each file's standard torrent: one file, named after its SHA-256, with a piece size that "
+            "depends only on its size. Anyone with the same file makes the same torrent, so their clients "
+            "find each other. TORRENTS.md has the rules."
+        ),
+    )
+    p.add_argument("target", nargs="+", help="files or folders")
+    p.add_argument("--out", metavar="FOLDER", help="where to write the .torrent files (default here)")
+    p.add_argument(
+        "--seed-dir",
+        metavar="FOLDER",
+        help="also put a link to each file there under the torrent's name, to seed from that folder",
+    )
+    p.add_argument("--tracker", action="append", metavar="URL", help="add a tracker (the torrent works without)")
+    p.add_argument("--announce", action="store_true", help="share the magnet links on the network")
+    net(p)
     p = sub.add_parser("node", help="run a node that serves others and keeps your links alive")
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -2300,6 +2413,7 @@ def main(argv=None):
         "free": cmd_free,
         "restore": cmd_restore,
         "import": cmd_import,
+        "torrent": cmd_torrent,
         "node": cmd_node,
         "plugins": cmd_plugins,
     }[args.cmd]

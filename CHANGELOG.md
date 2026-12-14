@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- `torrent FILE`: makes the file's standard torrent, built by fixed rules
+  (TORRENTS.md) so that everyone with the same file makes the same
+  torrent and joins one swarm. Prints the magnet link, and with
+  `--announce` shares it for the file's hash. `--seed-dir` links the file
+  into a folder under the torrent's name for seeding. Links you confirmed
+  go in as web seeds.
+- `lookup` marks magnet links that are the standard torrent of your copy.
+- `restore` lists magnet links when no web link works.
+- A second public node, at 129.146.240.142.
+
 ## 0.3.0 (2026-12-13)
 
 - Links now last 30 days after they were last announced, up from one day.

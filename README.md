@@ -169,6 +169,13 @@ compute and which many projects already publish next to their downloads.
 It points at places that already host the file, and it can point at a
 torrent or an ed2k link too.
 
+`hashlinks torrent` closes the gap with BitTorrent: it makes a file's
+*standard torrent*, built by fixed rules so that anyone with the same file
+makes the same torrent, with the same infohash. Everyone seeding that file
+then shares one swarm, and a magnet link announced for the file can be
+checked against your own copy without downloading anything. TORRENTS.md
+has the rules.
+
 A small Python package, standard library only. Plugins find links, and
 anyone can add their own (see PLUGINS.md).
 
@@ -276,6 +283,20 @@ downloading them. Each source is an import plugin:
 
 `--limit` (default 1000) caps how many, and `--dry-run` shows what would be
 announced. Imported links count as unchecked until someone confirms them.
+
+### torrent
+
+    hashlinks torrent movie.mkv --seed-dir ~/seeding --announce
+
+Makes the file's standard torrent (`movie.mkv.torrent`) and prints its
+magnet link. `--seed-dir` puts a link to the file in a folder under the
+torrent's name, so your client can seed it from there; `--announce` shares
+the magnet link for the file's hash. Links you confirmed yourself go in as
+web seeds, so clients can also download from those sites. `lookup` marks
+magnet links that are the standard torrent of your copy.
+
+A magnet link is never counted toward "safe to delete", because hashlinks
+can't tell whether anyone is seeding it.
 
 ### node
 

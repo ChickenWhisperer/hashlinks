@@ -1425,3 +1425,74 @@ def test_still_there(web):
     gone, why = hl.still_there(base + "/file.bin", size + 1)
     assert gone and "size differs" in why
     assert hl.still_there(base + "/nope.bin", 5) == (True, "HTTP 404")
+
+
+def test_standard_torrent_rules(tmp_path):
+    from hashlinks import torrent as tt
+
+    assert [tt.piece_length(n) for n in (1, 16384 * 2048, 16384 * 2048 + 1, 1 << 40)] == [
+        16384,
+        16384,
+        32768,
+        1 << 24,
+    ]
+    assert tt.bencode({"b": 1, "a": [b"x", "yz"]}) == b"d1:al1:x2:yze1:bi1ee"
+    data = os.urandom(70000)
+    f = tmp_path / "some name.iso"
+    f.write_bytes(data)
+    info, hx = tt.standard_info(str(f), len(data))
+    assert hx == hashlib.sha256(data).hexdigest()
+    assert set(info) == {"length", "name", "piece length", "pieces"} and info["name"] == hx
+    pieces = b"".join(hashlib.sha1(data[i : i + 16384]).digest() for i in range(0, len(data), 16384))
+    assert info["pieces"] == pieces
+    # the same bytes under another name make the same torrent
+    g = tmp_path / "copy.bin"
+    g.write_bytes(data)
+    ih = tt.infohash(info)
+    assert tt.infohash(tt.standard_info(str(g), len(data))[0]) == ih
+    link = tt.magnet(ih, hx, len(data), ["udp://tracker.example:1337/announce"])
+    assert tt.magnet_infohash(link) == ih
+    b32 = base64.b32encode(bytes.fromhex(ih)).decode()
+    assert tt.magnet_infohash(f"magnet:?xt=urn:btih:{b32}&dn=x") == ih
+    assert tt.magnet_infohash("https://example.com/") is None and hl.link_problem(link) is None
+    with pytest.raises(ValueError):
+        tt.standard_info(str(f), 0)
+
+
+def test_cli_torrent_and_lookup_marks_it(home, capsys, tmp_path):
+    from hashlinks import torrent as tt
+
+    data = b"T" * 50000
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.iso").write_bytes(data)
+    (src / "empty").write_bytes(b"")
+    out, seeds = tmp_path / "torrents", tmp_path / "seeds"
+    hx = hashlib.sha256(data).hexdigest()
+    label = "sha256:" + hx
+    hl.LocalDB().add_mine(label, "https://mirror.example/a.iso", len(data), time.time(), "matches")
+
+    async def go():
+        nodes = await make_net(3)
+        try:
+            boot = ["--bootstrap", f"127.0.0.1:{nodes[0].port}", "--allow-private"]
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(
+                None,
+                hl.main,
+                ["torrent", str(src), "--out", str(out), "--seed-dir", str(seeds), "--announce", *boot],
+            )
+            text = capsys.readouterr().out
+            assert "Made 1 torrent(s)" in text and "skipped" in text and "Announced 1 magnet link(s)" in text
+            meta = (out / "a.iso.torrent").read_bytes()
+            info = tt.standard_info(str(src / "a.iso"), len(data))[0]
+            assert tt.bencode(info) in meta and b"8:url-listl" in meta and b"https://mirror.example/a.iso" in meta
+            if hasattr(os, "symlink") and (seeds / hx).is_symlink():
+                assert (seeds / hx).read_bytes() == data
+            await loop.run_in_executor(None, hl.main, ["lookup", str(src / "a.iso"), *boot])
+            assert "the standard torrent of this file" in capsys.readouterr().out
+        finally:
+            for n in nodes:
+                await n.stop()
+
+    run(go())
