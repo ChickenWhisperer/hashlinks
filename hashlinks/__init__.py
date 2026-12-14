@@ -573,6 +573,7 @@ BUILTIN_PLUGINS = [
     "packages",
     "pypi",
     "torrents",
+    "github",
 ]
 ENTRY_POINT_GROUP = "hashlinks.plugins"
 

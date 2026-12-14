@@ -205,6 +205,7 @@ anyone can add their own (see PLUGINS.md).
     hashlinks import commons "Category name"
     hashlinks import packages https://deb.debian.org/debian/dists/trixie/main/binary-amd64/Packages.xz
     hashlinks import pypi top:1000
+    hashlinks import github topjohnwu/Magisk
     hashlinks import torrents https://releases.ubuntu.com/26.04/ubuntu-26.04-live-server-amd64.iso.torrent
     hashlinks node                   # serve others and keep your links alive
     hashlinks plugins                # the plugins that find links, and which are on
@@ -299,6 +300,9 @@ downloading them. Each source is an import plugin:
   the files in `/var/cache/apt/archives`.
 - `pypi top:N` or `pypi NAME,NAME`: the files of each Python package's
   newest release on PyPI, for the N most downloaded or the ones named.
+- `github OWNER/NAME`: the files attached to a project's GitHub releases,
+  by the SHA-256 GitHub publishes for each (the 100 newest releases).
+  Set `GITHUB_TOKEN` to ask GitHub more than 60 times an hour.
 - `torrents ADDRESS`: the files inside a `.torrent` published on the web,
   so `lookup --torrents` can find them from a copy of the file. `checksums`
   also does this for a disk image that has a `NAME.torrent` beside it, and

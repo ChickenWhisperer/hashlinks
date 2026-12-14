@@ -948,6 +948,7 @@ def test_builtin_plugins_load():
         "packages": "import",
         "pypi": "import",
         "torrents": "import",
+        "github": "import",
     }
     scans = [p.name for p in hl.chosen_plugins(plugins, "scan")]
     assert scans == ["system-tags", "firefox", "chromium", "git"]
@@ -1992,3 +1993,42 @@ def test_checksum_list_adds_torrents_published_next_to_images(tmp_path):
         )
         == []
     )
+
+
+def test_github_releases():
+    from hashlinks.plugins import github
+
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        return [
+            {
+                "draft": False,
+                "assets": [
+                    {
+                        "browser_download_url": "https://github.com/o/r/releases/download/v1/app.apk",
+                        "size": 12,
+                        "digest": "sha256:" + "A" * 64,
+                    },
+                    {"browser_download_url": "https://github.com/o/r/releases/download/v1/old.zip", "digest": None},
+                    {"browser_download_url": "https://evil.example/x", "digest": "sha256:" + "b" * 64},
+                ],
+            },
+            {
+                "draft": True,
+                "assets": [{"browser_download_url": "https://github.com/o/r/d", "digest": "sha256:" + "c" * 64}],
+            },
+        ]
+
+    assert list(github.github_records("https://github.com/o/r.git", fetch=fetch)) == [
+        (
+            f"sha256:{'a' * 64}",
+            {"url": "https://github.com/o/r/releases/download/v1/app.apk", "size": 12, "via": "github"},
+        )
+    ]
+    assert asked == ["https://api.github.com/repos/o/r/releases?per_page=100&page=1"]
+    assert github.parse_repos("a/b, c/d") == ["a/b", "c/d"]
+    for bad in ("nope", "a/b/c", "../x"):
+        with pytest.raises(ValueError):
+            github.parse_repos(bad)

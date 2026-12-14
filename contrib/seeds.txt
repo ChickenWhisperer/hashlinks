@@ -37,5 +37,35 @@ packages https://archive.ubuntu.com/ubuntu/dists/noble-updates/universe/binary-a
 packages https://archive.ubuntu.com/ubuntu/dists/noble-security/main/binary-amd64/Packages.xz
 packages https://archive.ubuntu.com/ubuntu/dists/noble-security/universe/binary-amd64/Packages.xz
 
+# Apps, tools and firmware from GitHub releases (100 newest releases each;
+# one GitHub request per line, and GitHub allows 60 an hour without a token)
+github topjohnwu/Magisk
+github Genymobile/scrcpy
+github termux/termux-app
+github cli/cli
+github neovim/neovim
+github BurntSushi/ripgrep
+github sharkdp/bat
+github sharkdp/fd
+github jgm/pandoc
+github syncthing/syncthing
+github keepassxreboot/keepassxc
+github obsproject/obs-studio
+github VSCodium/vscodium
+github rustdesk/rustdesk
+github ventoy/Ventoy
+github balena-io/etcher
+github yt-dlp/yt-dlp
+github LizardByte/Sunshine
+github godotengine/godot
+github FreeCAD/FreeCAD
+github prusa3d/PrusaSlicer
+github SoftFever/OrcaSlicer
+github betaflight/betaflight-configurator
+github qmk/qmk_toolbox
+github meshtastic/firmware
+github gohugoio/hugo
+github docker/compose
+
 # Python packages (the files in pip's cache), newest release of the most downloaded
 pypi top:2000

@@ -16,6 +16,8 @@
   index (every `.deb` and its hash) and `pypi` reads PyPI's published
   hashes for the most downloaded Python packages. The seed list now has
   about 250,000 files, including Node.js, Linux Mint and FreeBSD releases.
+- `import github OWNER/NAME`: files attached to a project's GitHub
+  releases, by the SHA-256 GitHub publishes. The seed list has 27 projects.
 - Torrents as a source: `lookup --torrents` finds torrents that hold your
   file, made by anyone, by hashing its first piece, then confirms every
   piece against your copy. `import torrents URL` shares the files inside a
