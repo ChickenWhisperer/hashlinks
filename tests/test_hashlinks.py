@@ -1728,7 +1728,7 @@ def test_downloads_stop_early_and_rechecks_are_small(home, ranged, tmp_path):
 
     # a copy that differs early stops the download early
     other = tmp_path / "other.bin"
-    other.write_bytes(b"X" + data[1:])
+    other.write_bytes(bytes([data[0] ^ 0xFF]) + data[1:])  # always a different first byte
     res = hl.check_link(base + "/big.bin", {"sha256": "0" * 64}, len(data), local=str(other))
     assert not res.ok and res.gone and res.nbytes < 1 << 20
 
@@ -1745,7 +1745,7 @@ def test_downloads_stop_early_and_rechecks_are_small(home, ranged, tmp_path):
     spot = hl.spot_check(base + "/big.bin", str(mine), len(data), full.stamps)
     assert spot.ok and spot.nbytes <= hl.SPOT_PIECES * hl.SPOT_PIECE
     # a changed first piece is caught
-    (root / "big.bin").write_bytes(b"Y" + data[1:])
+    (root / "big.bin").write_bytes(bytes([data[0] ^ 0xFF]) + data[1:])
     bad = hl.spot_check(base + "/big.bin", str(mine), len(data), full.stamps)
     assert bad is not None and not bad.ok and bad.gone
     (root / "big.bin").write_bytes(data)
