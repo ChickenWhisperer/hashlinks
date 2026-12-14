@@ -81,9 +81,31 @@ class Wikimedia(LookupPlugin):
     name = "wikimedia"
     description = "asks Wikimedia Commons whether it has each file (sends it the file's SHA-1)"
 
+    gap = 1.0  # seconds between requests, the pace Wikimedia asks of tools like this one
+    longest_wait = 60  # how long a "slow down" may ask us to wait before we give up
+
     def __init__(self):
         self.asked = self.found = 0
         self.stopped = None
+        self.last = 0.0
+
+    def ask(self, sha1, size):
+        for attempt in range(3):
+            time.sleep(max(0.0, self.last + self.gap - time.monotonic()))
+            self.last = time.monotonic()
+            try:
+                return commons_urls(sha1, size)
+            except urllib.error.HTTPError as e:
+                if e.code != 429 or attempt == 2:
+                    raise
+                try:
+                    wait = float(e.headers.get("Retry-After") or 5)
+                except ValueError:
+                    wait = 5.0
+                if wait > self.longest_wait:
+                    raise
+                self.gap = min(self.gap * 2, 10.0)  # and stay slower afterwards
+                time.sleep(wait)
 
     def urls_for_hashes(self, hashes, size):
         sha1 = hashes.get("sha1")
@@ -91,10 +113,10 @@ class Wikimedia(LookupPlugin):
             return []
         self.asked += 1
         try:
-            urls = commons_urls(sha1.lower(), size)
+            urls = self.ask(sha1.lower(), size)
         except urllib.error.HTTPError as e:
             if e.code == 429:
-                self.stopped = "it asked us to slow down, so the rest weren't asked"
+                self.stopped = "it kept asking us to slow down, so the rest weren't asked"
             else:
                 self.stopped = f"it answered {e.code}, so the rest weren't asked"
             return []

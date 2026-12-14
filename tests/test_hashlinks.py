@@ -1093,11 +1093,15 @@ def test_software_heritage(monkeypatch):
 
 
 class CommonsHandler(http.server.BaseHTTPRequestHandler):
+    slowed = False
+
     def do_GET(self):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         sha1 = q.get("aisha1", [""])[0]
-        if sha1 == "ee" * 20:
+        if sha1 == "ee" * 20 or (sha1 == "dd" * 20 and not CommonsHandler.slowed):
+            CommonsHandler.slowed = True
             self.send_response(429)
+            self.send_header("Retry-After", "0")
             self.end_headers()
             return
         images = []
@@ -1122,6 +1126,10 @@ def test_wikimedia_lookup(monkeypatch):
     try:
         monkeypatch.setenv("HASHLINKS_COMMONS_API", f"http://127.0.0.1:{srv.server_port}/w/api.php")
         wm = commons.Wikimedia()
+        wm.gap = 0
+        assert wm.urls_for_hashes({"sha1": "dd" * 20}, 3) == []  # waited once when asked to, then went on
+        assert not wm.stopped
+        wm.gap, wm.asked = 0, 0
         # only the file with the same SHA-1 and size
         assert wm.urls_for_hashes({"sha256": "cd" * 32, "sha1": "ab" * 20}, 3) == [
             "https://upload.wikimedia.org/a/A.jpg"
@@ -1131,7 +1139,7 @@ def test_wikimedia_lookup(monkeypatch):
         assert wm.summary() == "wikimedia: has 1 of 2 file(s) asked about"
         assert wm.urls_for_hashes({"sha1": "ee" * 20}, 3) == []
         assert wm.urls_for_hashes({"sha1": "ab" * 20}, 3) == []  # stopped asking
-        assert "slow down" in wm.summary()
+        assert "kept asking us to slow down" in wm.summary()
     finally:
         srv.shutdown()
 

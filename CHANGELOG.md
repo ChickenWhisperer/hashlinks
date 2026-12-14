@@ -30,7 +30,10 @@
   `--no-share` turns it off.
 - `lookup` on more than one file shows a counter while it works.
 - New lookup plugin `wikimedia`: asks Wikimedia Commons for each file by
-  its SHA-1.
+  its SHA-1, one request a second, and waits when Commons asks it to slow
+  down.
+- Requests now say where hashlinks comes from (its GitHub page), which some
+  sites, Wikimedia's among them, want before they answer at full speed.
 
 ## 0.4.0 (2026-12-14)
 

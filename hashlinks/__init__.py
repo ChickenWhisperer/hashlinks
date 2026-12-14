@@ -121,7 +121,8 @@ SHARED_SUFFIXES = {
     "s3.amazonaws.com",
     "neocities.org",
 }
-USER_AGENT = f"hashlinks/{VERSION}"
+# Some sites, Wikimedia's among them, slow down or refuse clients that don't say where they're from.
+USER_AGENT = f"hashlinks/{VERSION} (+https://github.com/ChickenWhisperer/hashlinks)"
 
 
 # ---------------------------------------------------------------- hashes and keys
