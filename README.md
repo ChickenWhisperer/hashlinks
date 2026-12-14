@@ -121,19 +121,53 @@ are kept but marked unchecked.
 
 ## How it works
 
-hashlinks is a shared hash table of where files can be downloaded. Each
-record says "the file with this hash is at these links": web addresses,
-`.onion` addresses, magnet links, IPFS or ed2k.
+hashlinks is a shared table from a file's hash to the places it can be
+downloaded. Each record says "the file with this SHA-256 is at these
+links". A link can be a web address, an `.onion` address, a magnet link,
+an IPFS address or an ed2k link.
 
-No one runs a central server and no one hosts a list. Every copy of
-hashlinks joins one network (Kademlia, the method BitTorrent uses to find
-peers without a tracker). Each record lives on the 20 nodes whose ids are
-closest to the file's hash. Records fade 30 days after they were last
-announced, so dead links drop out unless someone keeps confirming them, and
-nodes that check links drop the ones that stop matching sooner.
+### What "the network" is
+
+The table is spread across everyone who runs `hashlinks node`. It's a
+peer-to-peer network of hashlinks users, but what they share with each
+other is only the table: hashes and links. Nobody in it stores, serves or
+passes on file contents, and no message can be bigger than 64 KB.
+
+The files themselves stay wherever the links point: a project's own
+website, a mirror, the Internet Archive, Wikimedia Commons, a torrent, IPFS.
+When `safe` checks a file, your computer downloads it from that site
+directly, the way a browser would, and compares it byte for byte. (Only
+web links get checked this way; torrent, IPFS and ed2k links stay
+unchecked.) That
+traffic never goes through hashlinks or through anyone's node.
+
+There's no central server and no list someone has to host. The table is a
+Kademlia DHT, the same method BitTorrent uses to find peers without a
+tracker, but it's hashlinks' own network, separate from BitTorrent's. Each
+record lives on the 20 nodes whose ids are closest to the file's hash.
+Records fade 30 days after they were last announced, so dead links drop out
+unless someone keeps confirming them, and nodes that check links drop the
+ones that stop matching sooner. A new copy of hashlinks joins through the
+nodes in `hashlinks/nodes.txt`, then remembers the nodes it met.
 
 The network only suggests where to look. Your own computer downloads the
 copies and checks them before it calls anything safe.
+
+### Compared with BitTorrent and ed2k
+
+BitTorrent's DHT is keyed by the infohash, a hash of the torrent's
+metadata, not of your file. The same file in two torrents has two
+infohashes, so from a file on your disk you can't find its torrent unless
+you already have it. And it finds peers who are online sharing the file
+right now.
+
+ed2k (and its Kad network) is closer: it's keyed by a hash of the file
+itself. But it too only finds other users sharing the file.
+
+hashlinks keys on the plain SHA-256 of the whole file, which anyone can
+compute and which many projects already publish next to their downloads.
+It points at places that already host the file, and it can point at a
+torrent or an ed2k link too.
 
 A small Python package, standard library only. Plugins find links, and
 anyone can add their own (see PLUGINS.md).
