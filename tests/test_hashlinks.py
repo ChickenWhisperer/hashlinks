@@ -1578,3 +1578,114 @@ def test_seeders_refuse_tor(home):
     with pytest.raises(SystemExit) as e:
         hl.main(["lookup", "sha256:" + "a" * 64, "--seeders", "--tor"])
     assert "UDP" in str(e.value)
+
+
+@pytest.fixture
+def ranged(tmp_path):
+    """A server that answers Range requests and sends ETag and Last-Modified, and counts what it sends."""
+    root = tmp_path / "ranged"
+    root.mkdir()
+    state = {"sent": 0, "ranges": True, "etag": '"v1"'}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            f = root / self.path.lstrip("/")
+            if not f.is_file():
+                self.send_error(404)
+                return
+            data = f.read_bytes()
+            rng = self.headers.get("Range")
+            if rng and state["ranges"]:
+                a, b = (int(x) for x in rng.split("=")[1].split("-"))
+                body = data[a : b + 1]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {a}-{a + len(body) - 1}/{len(data)}")
+            else:
+                body = data
+                self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("ETag", state["etag"])
+            self.send_header("Last-Modified", "Sun, 13 Dec 2026 00:00:00 GMT")
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+                state["sent"] += len(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    yield f"http://127.0.0.1:{port}", f"http://localhost:{port}", root, state
+    srv.shutdown()
+
+
+def test_downloads_stop_early_and_rechecks_are_small(home, ranged, tmp_path):
+    base, alt, root, state = ranged
+    data = os.urandom(6 << 20)
+    (root / "big.bin").write_bytes(data)
+    mine = tmp_path / "mine" / "big.bin"
+    mine.parent.mkdir()
+    mine.write_bytes(data)
+    hashes = {"sha256": hashlib.sha256(data).hexdigest()}
+
+    # a copy that differs early stops the download early
+    other = tmp_path / "other.bin"
+    other.write_bytes(b"X" + data[1:])
+    res = hl.check_link(base + "/big.bin", {"sha256": "0" * 64}, len(data), local=str(other))
+    assert not res.ok and res.gone and res.nbytes < 1 << 20
+
+    full = hl.check_link(base + "/big.bin", hashes, len(data), local=str(mine))
+    assert (
+        full.ok
+        and full.nbytes == len(data)
+        and full.stamps
+        == {
+            "etag": '"v1"',
+            "modified": "Sun, 13 Dec 2026 00:00:00 GMT",
+        }
+    )
+    spot = hl.spot_check(base + "/big.bin", str(mine), len(data), full.stamps)
+    assert spot.ok and spot.nbytes <= hl.SPOT_PIECES * hl.SPOT_PIECE
+    # a changed first piece is caught
+    (root / "big.bin").write_bytes(b"Y" + data[1:])
+    bad = hl.spot_check(base + "/big.bin", str(mine), len(data), full.stamps)
+    assert bad is not None and not bad.ok and bad.gone
+    (root / "big.bin").write_bytes(data)
+    # a new version stamp, no ranges, no stamps, or a small file: download it whole instead
+    state["etag"] = '"v2"'
+    assert hl.spot_check(base + "/big.bin", str(mine), len(data), full.stamps) is None
+    state["etag"] = '"v1"'
+    state["ranges"] = False
+    assert hl.spot_check(base + "/big.bin", str(mine), len(data), full.stamps) is None
+    state["ranges"] = True
+    assert hl.spot_check(base + "/big.bin", str(mine), len(data), None) is None
+    assert hl.spot_check(base + "/big.bin", str(mine), 1000, full.stamps) is None
+
+    async def go():
+        nodes = await make_net(4)
+        try:
+            label = "sha256:" + hashes["sha256"]
+            await nodes[0].announce(label, [{"url": base + "/big.bin"}, {"url": alt + "/big.bin"}])
+            db = hl.LocalDB()
+            client = hl.Node(allow_private=True, db=db)
+            await client.bootstrap([("127.0.0.1", nodes[0].port)])
+            files = [str(mine)]
+            g = await hl.safe_report(client, db, files, out=lambda *_: None)
+            assert len(g["safe"]) == 1 and state["sent"] >= 2 * len(data)
+            # checks older than --recheck-days get a spot check, not a second full download
+            state["sent"] = 0
+            lines = []
+            g = await hl.safe_report(client, db, files, recheck_days=0, out=lines.append)
+            assert len(g["safe"]) == 1 and 0 < state["sent"] <= 2 * hl.SPOT_PIECES * hl.SPOT_PIECE
+            # unless you ask for full checks
+            state["sent"] = 0
+            g = await hl.safe_report(client, db, files, recheck_days=0, full_checks=True, out=lambda *_: None)
+            assert len(g["safe"]) == 1 and state["sent"] == 2 * len(data)
+        finally:
+            await stop_all(nodes)
+
+    run(go())

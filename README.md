@@ -110,8 +110,13 @@ are kept but marked unchecked.
   your IP address. For a well-known file, the hash shows that you have it.
   `--tor` hides your address. File contents are never sent.
 - Before calling a file safe to delete, it downloads the copies and checks
-  they're byte-for-byte identical. That uses up to 5 GB per run
-  (`--max-download` changes it). Checks are remembered for 30 days.
+  they're byte-for-byte identical, stopping at the first byte that differs
+  from yours. That uses up to 5 GB per run (`--max-download` changes it).
+  Checks are remembered for 30 days. After that, a file of 4 MB or more is
+  rechecked by comparing four 64 KB pieces with your copy (the first, the
+  last and two at random), as long as the site still says it's the same
+  version (same ETag or Last-Modified date, same size). Otherwise it's
+  downloaded whole again. `--full-check` always downloads whole files.
 - The addresses your browser and git remember are read on your computer.
   `safe` downloads from them to check, but only `scan --announce` shares
   them.
@@ -219,7 +224,8 @@ Sorts a folder into:
 
 Archives (the Wayback Machine, Wikimedia Commons, Software Heritage) are
 checked first. Your checks are remembered for `--recheck-days` (default 30),
-so a second run downloads nothing. `--max-download` caps the total download
+so a second run downloads nothing, and after that a recheck usually takes
+256 KB instead of the whole file. `--max-download` caps the total download
 (default 5G). `--trust-others` also counts copies other people checked, for
 files you can't download yourself; it's off by default because anyone can
 claim a link was checked.

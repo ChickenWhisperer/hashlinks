@@ -247,8 +247,9 @@ class CheckResult:
     """ok: the download matches. checked: it was actually downloaded.
     gone: the link definitely no longer serves this file (wrong content, size, or 404/410)."""
 
-    def __init__(self, ok, reason, checked=True, gone=False, nbytes=0):
+    def __init__(self, ok, reason, checked=True, gone=False, nbytes=0, stamps=None):
         self.ok, self.reason, self.checked, self.gone, self.nbytes = ok, reason, checked, gone, nbytes
+        self.stamps = stamps  # the server's ETag and Last-Modified for what it sent
 
     def __repr__(self):
         return f"CheckResult({self.ok}, {self.reason!r}, checked={self.checked}, gone={self.gone})"
@@ -280,12 +281,21 @@ def still_there(url, size, timeout=30):
 WEB_PAGE = "it leads to a web page, not the file; give the address the page's download button uses"
 
 
-def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30, sink=None):
+def server_stamps(headers):
+    """What a server says identifies this version of a file: its ETag and Last-Modified."""
+    etag = headers.get("ETag") or ""
+    if etag.startswith("W/"):
+        etag = ""  # a weak ETag doesn't promise identical bytes
+    return {"etag": etag, "modified": headers.get("Last-Modified") or ""}
+
+
+def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30, sink=None, local=None):
     """Download a link directly (never through Tor) and compare it with the wanted hashes.
 
     want is {"sha256": hex, "sha1": hex}; every hash given must match.
     Links that can't be checked by downloading (.onion, magnet, ipfs, ed2k)
-    are not downloaded and come back unchecked.
+    are not downloaded and come back unchecked. With `local`, the path of your
+    own copy, the download stops at the first byte that differs from it.
     """
     if isinstance(want, str):
         want = {"sha256": want}
@@ -305,8 +315,12 @@ def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30, sink=No
     hs = {k: hashlib.new(k) for k in want}
     got = 0
     page = False
+    mine = None
     try:
+        if local is not None:
+            mine = open(local, "rb")  # noqa: SIM115 (closed in finally)
         with opener.open(req, timeout=timeout) as resp:
+            stamps = server_stamps(resp.headers)
             page = (resp.headers.get_content_type() or "") in ("text/html", "application/xhtml+xml")
             length = resp.headers.get("Content-Length")
             enc = (resp.headers.get("Content-Encoding") or "identity").lower()
@@ -325,6 +339,8 @@ def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30, sink=No
                     if want_size is not None and got > want_size:
                         return CheckResult(False, "download is bigger than the file", gone=True, nbytes=got)
                     return CheckResult(False, "file is larger than the download limit", checked=False, nbytes=got)
+                if mine is not None and mine.read(len(chunk)) != chunk:
+                    return CheckResult(False, WEB_PAGE if page else "content differs", gone=True, nbytes=got)
                 for h in hs.values():
                     h.update(chunk)
                 if sink is not None:
@@ -338,12 +354,62 @@ def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30, sink=No
                 nbytes=got,
             )
         return CheckResult(False, f"download failed: HTTP {e.code}", gone=e.code in (404, 410), nbytes=got)
-    except Exception as e:  # network errors, timeouts
+    except OSError as e:  # network errors, timeouts, an unreadable local copy
         return CheckResult(False, f"download failed: {e}", nbytes=got)
+    except Exception as e:  # anything else urllib raises
+        return CheckResult(False, f"download failed: {e}", nbytes=got)
+    finally:
+        if mine is not None:
+            mine.close()
     for kind, h in hs.items():
         if h.hexdigest() != want[kind]:
             return CheckResult(False, WEB_PAGE if page else "content differs", gone=True, nbytes=got)
-    return CheckResult(True, "matches", nbytes=got)
+    return CheckResult(True, "matches", nbytes=got, stamps=stamps)
+
+
+SPOT_MIN = 4 << 20  # smaller files are downloaded whole; a spot check would save little
+SPOT_PIECE = 64 << 10
+SPOT_PIECES = 4
+
+
+def spot_check(url, local, size, stamps, timeout=30, pieces=SPOT_PIECES, piece=SPOT_PIECE):
+    """Recheck a link you once downloaded in full, by comparing a few pieces with your copy.
+
+    It asks for the first and last piece and a couple at random, and needs the
+    server to say the file is the same version as when it was fully checked
+    (same ETag or Last-Modified, same size). Returns a CheckResult, or None
+    when a spot check can't tell and the file should be downloaded whole."""
+    if not stamps or not (stamps.get("etag") or stamps.get("modified")) or size < SPOT_MIN:
+        return None
+    if not downloadable(url):
+        return None
+    starts = {0, size - piece} | {secrets.randbelow(size - piece) for _ in range(max(0, pieces - 2))}
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    got = 0
+    try:
+        with open(local, "rb") as mine:
+            for start in sorted(starts):
+                end = start + piece - 1
+                req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Range": f"bytes={start}-{end}"})
+                with opener.open(req, timeout=timeout) as resp:
+                    rng = resp.headers.get("Content-Range") or ""
+                    if resp.status != 206 or rng != f"bytes {start}-{end}/{size}":
+                        return None  # no ranges, or a different size: download it whole
+                    now = server_stamps(resp.headers)
+                    if any(stamps.get(k) and now[k] != stamps[k] for k in ("etag", "modified")):
+                        return None  # a new version, or a different server behind the name
+                    data = resp.read(piece + 1)
+                    got += len(data)
+                    mine.seek(start)
+                    if data != mine.read(piece):
+                        return CheckResult(False, "content differs", gone=True, nbytes=got)
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 410):
+            return CheckResult(False, f"download failed: HTTP {e.code}", gone=True, nbytes=got)
+        return None
+    except Exception:
+        return None
+    return CheckResult(True, "matches (spot-checked)", nbytes=got, stamps=stamps)
 
 
 # ---------------------------------------------------------------- plugins
@@ -628,6 +694,8 @@ class LocalDB:
             CREATE TABLE IF NOT EXISTS checks (
                 hash TEXT, url TEXT, checked_at REAL, ok INTEGER, reason TEXT,
                 PRIMARY KEY (hash, url));
+            CREATE TABLE IF NOT EXISTS stamps (
+                hash TEXT, url TEXT, etag TEXT, modified TEXT, PRIMARY KEY (hash, url));
             CREATE TABLE IF NOT EXISTS peers (
                 host TEXT, port INTEGER, last_ok REAL, PRIMARY KEY (host, port));
         """)
@@ -644,6 +712,19 @@ class LocalDB:
     def add_check(self, h, url, ok, reason):
         self.db.execute("INSERT OR REPLACE INTO checks VALUES (?,?,?,?,?)", (h, url, time.time(), int(ok), reason))
         self.db.commit()
+
+    def set_stamps(self, h, url, stamps):
+        if stamps and (stamps.get("etag") or stamps.get("modified")):
+            self.db.execute(
+                "INSERT OR REPLACE INTO stamps VALUES (?,?,?,?)", (h, url, stamps["etag"], stamps["modified"])
+            )
+        else:
+            self.db.execute("DELETE FROM stamps WHERE hash=? AND url=?", (h, url))
+        self.db.commit()
+
+    def stamps(self, h, url):
+        row = self.db.execute("SELECT etag, modified FROM stamps WHERE hash=? AND url=?", (h, url)).fetchone()
+        return {"etag": row[0], "modified": row[1]} if row else None
 
     def last_check(self, h, url):
         row = self.db.execute("SELECT checked_at, ok, reason FROM checks WHERE hash=? AND url=?", (h, url)).fetchone()
@@ -1402,16 +1483,18 @@ def resolve_target(s):
     sys.exit(f"{s} is {target_problem(s)}")
 
 
-def gather_links(hashes, size, urls, allow_private, max_bytes, db=None):
+def gather_links(hashes, size, urls, allow_private, max_bytes, db=None, path=None):
     out = []
     for url in urls:
         why = link_problem(url, allow_private)
         if why:
             print(f"  skipped {url}: {why}")
             continue
-        res = check_link(url, hashes, size, max_bytes=max_bytes)
+        res = check_link(url, hashes, size, max_bytes=max_bytes, local=path)
         if db and res.checked:
             db.add_check("sha256:" + hashes["sha256"], url, res.ok, res.reason)
+            if res.ok:
+                db.set_stamps("sha256:" + hashes["sha256"], url, res.stamps)
         if res.ok:
             print(f"  checked {url}: matches")
             out.append((url, "matches"))
@@ -1443,7 +1526,7 @@ async def cmd_add(args):
             print(f"  skipped {url}: that's a file or folder here, not a link")
         else:
             urls.append(url)
-    good = gather_links(hashes, size, urls, args.allow_private, args.max_check, db)
+    good = gather_links(hashes, size, urls, args.allow_private, args.max_check, db, path)
     if not good:
         if len(urls) < len(args.url):
             sys.exit("No usable links to add. add takes one file, then its download links: hashlinks add FILE URL...")
@@ -1543,9 +1626,11 @@ async def cmd_lookup(args):
         print(f"{path or target}")
         if args.check and size is not None:
             for lk in links:
-                res = check_link(lk["url"], hashes, size, max_bytes=args.max_check)
+                res = check_link(lk["url"], hashes, size, max_bytes=args.max_check, local=path)
                 if res.checked:
                     db.add_check("sha256:" + hashes["sha256"], lk["url"], res.ok, res.reason)
+                    if res.ok:
+                        db.set_stamps("sha256:" + hashes["sha256"], lk["url"], res.stamps)
                     lk["checked"] = time.time() if res.ok else None
                     lk["note"] = "matches now" if res.ok else res.reason
         if not links:
@@ -1635,9 +1720,13 @@ async def cmd_scan(args):
         nonlocal done
         p, hashes, size, url = job
         async with sem:
-            res = await loop.run_in_executor(None, lambda: check_link(url, hashes, size, max_bytes=args.max_check))
+            res = await loop.run_in_executor(
+                None, lambda: check_link(url, hashes, size, max_bytes=args.max_check, local=p)
+            )
         if res.checked:
             db.add_check("sha256:" + hashes["sha256"], url, res.ok, res.reason)
+            if res.ok:
+                db.set_stamps("sha256:" + hashes["sha256"], url, res.stamps)
         done += 1
         progress(done, len(jobs), "checking link")
         return job, res
@@ -1694,6 +1783,7 @@ async def safe_report(
     show_all=False,
     folder=None,
     freeing=False,
+    full_checks=False,
 ):
     """Sort files by how safely they could be deleted. Nothing is ever deleted.
 
@@ -1746,9 +1836,17 @@ async def safe_report(
                 if trust_others and lk.get("checked") and time.time() - lk["checked"] < fresh:
                     others.add(site)
                 continue
-            res = await asyncio.get_running_loop().run_in_executor(
-                None, lambda u=url, h=hashes, n=size: check_link(u, h, n, max_bytes=max_check)
-            )
+            loop = asyncio.get_running_loop()
+            res = None
+            if prev and prev[1] and not full_checks:
+                stamps = db.stamps(label, url)
+                res = await loop.run_in_executor(None, lambda u=url, p=path, n=size, st=stamps: spot_check(u, p, n, st))
+            if res is None:
+                res = await loop.run_in_executor(
+                    None, lambda u=url, h=hashes, n=size, p=path: check_link(u, h, n, max_bytes=max_check, local=p)
+                )
+                if res.ok:
+                    db.set_stamps(label, url, res.stamps)
             spent += res.nbytes
             if res.checked:
                 db.add_check(label, url, res.ok, res.reason)
@@ -1860,6 +1958,7 @@ async def cmd_safe(args):
         scans=scans,
         show_all=args.all,
         folder=args.folder,
+        full_checks=args.full_check,
     )
 
 
@@ -1912,6 +2011,7 @@ async def cmd_free(args):
         scans=scans,
         show_all=args.all,
         folder=args.folder,
+        full_checks=args.full_check,
         freeing=True,
     )
     # only files this computer downloaded and matched itself, on enough separate sites
@@ -2338,6 +2438,11 @@ def main(argv=None):
         )
         p.add_argument("--min-size", type=parse_size, default=0, metavar="SIZE", help="skip smaller files")
         p.add_argument("--all", action="store_true", help="list every file, not just the first few of a long group")
+        p.add_argument(
+            "--full-check",
+            action="store_true",
+            help="download whole files when rechecking, instead of comparing a few pieces with your copy",
+        )
         choose(p, "lookup or scan")
         net(p)
 

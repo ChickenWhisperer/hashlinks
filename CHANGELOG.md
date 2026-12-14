@@ -13,6 +13,11 @@
   peers each torrent has now, and estimates how many are seeding (BEP 33),
   without connecting to them or announcing you.
 - `restore` lists magnet links when no web link works.
+- Smaller downloads: checking a link stops at the first byte that differs
+  from your copy, and a link you once confirmed in full is rechecked by
+  comparing four 64 KB pieces with your copy, while the site says it's the
+  same version (ETag or Last-Modified, and size). Files under 4 MB, sites
+  without those, and `--full-check` still download whole files.
 - A second public node, at 129.146.240.142.
 
 ## 0.3.0 (2026-12-13)
