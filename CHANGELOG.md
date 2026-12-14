@@ -9,6 +9,15 @@
   seeding 4,000 files left about 450. Senders now keep under that pace, wait
   and retry when a node says it's busy, and `import` says how many files no
   node took.
+- Nodes now take 1,000 stores a minute from one sender and tell senders
+  their limit, so imports go about five times faster. Older nodes still get
+  the slower pace.
+- New import plugins: `packages` reads a Debian or Ubuntu `Packages.xz`
+  index (every `.deb` and its hash) and `pypi` reads PyPI's published
+  hashes for the most downloaded Python packages. The seed list now has
+  about 250,000 files, including Node.js, Linux Mint and FreeBSD releases.
+- A node no longer copies a hash to other nodes when it arrived in the last
+  12 hours, since whoever sent it is copying it too.
 
 ## 0.4.0 (2026-12-14)
 

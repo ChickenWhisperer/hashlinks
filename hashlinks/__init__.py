@@ -52,6 +52,7 @@ ID_BITS = 256
 TTL = 30 * 24 * 3600  # a link fades this long after its last announce
 REPUBLISH_EVERY = 24 * 3600  # how often a node re-announces its own links
 REPLICATE_EVERY = 3600  # how often a node copies what it holds to the closest nodes
+REPLICATE_KEY_AFTER = 12 * 3600  # a hash stored or copied more recently than this isn't copied again
 VOLUNTEER_EVERY = 600  # how often a node with a check budget checks one link
 RECHECK_AFTER = 7 * 24 * 3600
 SAVE_EVERY = 600  # how often a serving node writes what it holds to disk
@@ -59,9 +60,9 @@ MAX_LINKS_PER_HASH = 64
 MAX_URL_LEN = 2048
 MAX_MSG = 64 * 1024  # every message is small; nothing large crosses the network
 MAX_KEYS = 500_000
-STORES_PER_MINUTE = 200  # per sending address
+STORES_PER_MINUTE = 1000  # per sending address; each store is under 64 KB, so this is still light
 RATE_WINDOW = 60  # seconds the store limit counts over
-STORE_PACE = 180  # stores a minute this computer sends to one node, to stay under its limit
+STORE_PACE = 180  # stores a minute sent to a node that hasn't said its limit (older nodes took 200)
 BUSY = "too many stores, slow down"
 DEFAULT_PORT = 4747
 HASH_KINDS = {"sha256": 64, "sha1": 40}
@@ -556,7 +557,18 @@ class DownloadHistoryPlugin(ScanPlugin):
         return None
 
 
-BUILTIN_PLUGINS = ["system_tags", "firefox", "chromium", "git", "software_heritage", "wayback", "commons", "checksums"]
+BUILTIN_PLUGINS = [
+    "system_tags",
+    "firefox",
+    "chromium",
+    "git",
+    "software_heritage",
+    "wayback",
+    "commons",
+    "checksums",
+    "packages",
+    "pypi",
+]
 ENTRY_POINT_GROUP = "hashlinks.plugins"
 
 
@@ -706,6 +718,11 @@ class LocalDB:
     # hash is stored as "kind:hex"
     def add_mine(self, h, url, size, checked_at, status):
         self.db.execute("INSERT OR REPLACE INTO mine VALUES (?,?,?,?,?)", (h, url, size, checked_at, status))
+        self.db.commit()
+
+    def add_mine_many(self, rows):
+        """add_mine for many (hash, url, size, checked_at, status) rows in one write."""
+        self.db.executemany("INSERT OR REPLACE INTO mine VALUES (?,?,?,?,?)", rows)
         self.db.commit()
 
     def mine(self):
@@ -870,7 +887,8 @@ class Node:
         self._spent = []  # (time, bytes)
         self.server = None
         self._rate = {}
-        self._sent, self._pace_locks = {}, {}
+        self._sent, self._pace_locks, self._limits = {}, {}, {}
+        self._touched = {}  # key -> when it was last stored here or copied to other nodes
         self._tasks = []
         self.held_path = held_path  # where a serving node keeps what it holds between restarts
 
@@ -1033,9 +1051,9 @@ class Node:
         if kind == "store":
             wait = self._allow_store(addr)
             if wait is not None:
-                return {"id": self.id, "error": BUSY, "retry_after": round(wait, 1)}
+                return {"id": self.id, "error": BUSY, "retry_after": round(wait, 1), "limit": STORES_PER_MINUTE}
             ok, why = self.accept(msg.get("key"), msg.get("links"), msg.get("hash"))
-            return {"id": self.id, "ok": ok, "why": why}
+            return {"id": self.id, "ok": ok, "why": why, "limit": STORES_PER_MINUTE}
         return {"error": "unknown message"}
 
     def accept(self, key, links, hash_label=None):
@@ -1082,6 +1100,7 @@ class Node:
             self.store[key] = dict(keep)
         if self.store.get(key):
             self.kinds[key] = f"{parsed[0]}:{parsed[1]}"
+            self._touched[key] = now
         else:
             self.store.pop(key, None)
         return taken > 0, None if taken else "no usable links"
@@ -1108,6 +1127,7 @@ class Node:
             else:
                 del self.store[key]
                 self.kinds.pop(key, None)
+                self._touched.pop(key, None)
 
     # ---- asking
 
@@ -1274,22 +1294,28 @@ class Node:
         return took
 
     async def replicate(self):
-        """Copy what this node holds to the nodes now closest to each hash."""
+        """Copy what this node holds to the nodes now closest to each hash. A hash that arrived or was
+        copied in the last REPLICATE_KEY_AFTER is skipped: whoever sent it is copying it too."""
         for key in list(self.store):
+            if time.time() - self._touched.get(key, 0) < REPLICATE_KEY_AFTER:
+                continue
             links = self.links_for(key)
             if not links:
                 continue
+            self._touched[key] = time.time()
             nodes = self.table.closest(key)
             msg = {"type": "store", "key": key, "hash": self.kinds.get(key), "links": links}
             await asyncio.gather(*(self.send_store(c, msg) for c in nodes))
 
     async def _pace(self, host):
-        """Wait until another store to this host stays under STORE_PACE a minute."""
+        """Wait until another store to this host stays under the pace it takes."""
         lock = self._pace_locks.setdefault(host, asyncio.Lock())
         async with lock:
+            limit = self._limits.get(host)
+            pace = max(1, limit * 9 // 10) if limit else STORE_PACE
             now = time.monotonic()
             sent = [t for t in self._sent.get(host, []) if now - t < RATE_WINDOW]
-            if len(sent) >= STORE_PACE:
+            if len(sent) >= pace:
                 await asyncio.sleep(RATE_WINDOW - (now - sent[0]) + 0.05)
                 now = time.monotonic()
                 sent = [t for t in sent if now - t < RATE_WINDOW]
@@ -1303,6 +1329,9 @@ class Node:
         for _ in range(tries):
             await self._pace(contact.host)
             reply = await self.rpc(contact, msg)
+            limit = reply.get("limit") if reply else None
+            if isinstance(limit, int) and 0 < limit <= 100_000:
+                self._limits[contact.host] = limit
             if not reply or reply.get("error") != BUSY:
                 return reply
             wait = reply.get("retry_after")
@@ -2346,10 +2375,9 @@ async def cmd_import(args):
     done = missed = 0
     if len(grouped) > STORE_PACE:
         mins = -(-len(grouped) // STORE_PACE)
-        print(f"Nodes take about {STORE_PACE} files a minute from one computer, so this takes about {mins} minutes.")
+        print(f"Nodes take a few hundred files a minute from one computer, so this can take up to {mins} minutes.")
+    db.add_mine_many([(label, lk["url"], lk.get("size"), None, "imported") for label, lk in records])
     for label, links in grouped.items():
-        for lk in links:
-            db.add_mine(label, lk["url"], lk.get("size"), None, "imported")
         if not await node.announce(label, links):
             missed += 1
         done += 1

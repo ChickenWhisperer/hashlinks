@@ -244,6 +244,7 @@ def test_bulk_announce_stays_under_store_limit(monkeypatch):
                 took = [await client.announce(k, [{"url": f"https://a.example/{k}"}]) for k in keys]
                 assert all(took), took
                 assert all(k in server.store for k in keys)
+                assert client._limits == {"127.0.0.1": 5}  # the node said its limit, so the client keeps to it
         finally:
             await server.stop()
 
@@ -944,6 +945,8 @@ def test_builtin_plugins_load():
         "wayback": "import",
         "commons": "import",
         "checksums": "import",
+        "packages": "import",
+        "pypi": "import",
     }
     scans = [p.name for p in hl.chosen_plugins(plugins, "scan")]
     assert scans == ["system-tags", "firefox", "chromium", "git"]
@@ -1734,3 +1737,111 @@ def test_held_counts_what_a_node_holds(home, capsys):
     assert "holds 2 file(s) and 3 link(s)" in out and "example.com (2)" in out and "checksums (3)" in out
     hl.main(["held", "--list"])
     assert capsys.readouterr().out.count("https://") == 3
+
+
+def test_packages_index():
+    from hashlinks.plugins import packages
+
+    a, b = "a" * 64, "B" * 64
+    text = f"""Package: one
+Filename: pool/main/o/one/one_1.0_amd64.deb
+Size: 1234
+SHA256: {a}
+Description: first line
+ a continuation: with a colon
+
+Package: two
+Filename: pool/main/t/two/two_2.0_all.deb
+SHA256: {b}
+
+Package: sneaky
+Filename: ../../etc/passwd
+SHA256: {"c" * 64}
+
+Package: nohash
+Filename: pool/main/n/nohash.deb
+"""
+    url = "https://archive.example.org/ubuntu/dists/noble/main/binary-amd64/Packages.xz"
+    recs = list(packages.package_records(url, opener=lambda u: iter(text.splitlines(True))))
+    assert recs == [
+        (
+            f"sha256:{a}",
+            {
+                "url": "https://archive.example.org/ubuntu/pool/main/o/one/one_1.0_amd64.deb",
+                "size": 1234,
+                "via": "packages",
+            },
+        ),
+        (
+            f"sha256:{b.lower()}",
+            {
+                "url": "https://archive.example.org/ubuntu/pool/main/t/two/two_2.0_all.deb",
+                "size": None,
+                "via": "packages",
+            },
+        ),
+    ]
+    assert len(list(packages.package_records(url, limit=1, opener=lambda u: iter(text.splitlines(True))))) == 1
+    with pytest.raises(ValueError):
+        list(packages.package_records("https://archive.example.org/Packages.xz"))
+
+
+def test_packages_index_unpacks_xz(monkeypatch):
+    import io
+    import lzma
+
+    from hashlinks.plugins import packages
+
+    body = lzma.compress(f"Filename: pool/x.deb\nSize: 5\nSHA256: {'e' * 64}\n".encode())
+    monkeypatch.setattr(packages.urllib.request, "urlopen", lambda req, timeout: io.BytesIO(body))
+    url = "https://archive.example.org/debian/dists/trixie/main/binary-amd64/Packages.xz"
+    assert list(packages.package_records(url)) == [
+        (f"sha256:{'e' * 64}", {"url": "https://archive.example.org/debian/pool/x.deb", "size": 5, "via": "packages"})
+    ]
+
+
+def test_pypi_records():
+    from hashlinks.plugins import pypi
+
+    def fetch(url):
+        if "top-pypi" in url:
+            return {"rows": [{"project": "requests"}, {"project": "bad name!"}, {"project": "numpy"}]}
+        name = url.split("/pypi/")[1].split("/")[0]
+        if name == "numpy":
+            raise OSError("not found")
+        return {
+            "urls": [
+                {"url": "https://files.pythonhosted.org/r.whl", "digests": {"sha256": "A" * 64}, "size": 10},
+                {"url": "https://files.pythonhosted.org/old.whl", "digests": {"sha256": "b" * 64}, "yanked": True},
+                {"url": "https://elsewhere.example/r.tar.gz", "digests": {"sha256": "c" * 64}},
+            ]
+        }
+
+    assert pypi.package_names("top:5", fetch) == ["requests", "numpy"]
+    assert pypi.package_names("requests, numpy") == ["requests", "numpy"]
+    with pytest.raises(ValueError):
+        pypi.package_names("top:lots")
+    with pytest.raises(ValueError):
+        pypi.package_names("rm -rf")
+    assert list(pypi.pypi_records("top:5", fetch=fetch)) == [
+        (f"sha256:{'a' * 64}", {"url": "https://files.pythonhosted.org/r.whl", "size": 10, "via": "pypi"})
+    ]
+
+
+def test_replicate_skips_fresh_hashes():
+    async def go():
+        a, b = await make_net(2)
+        try:
+            a.accept(H, [{"url": "https://a.example/f"}])
+            await a.replicate()
+            assert H not in b.store  # just arrived at a, so whoever sent it is copying it too
+            a._touched[H] -= hl.REPLICATE_KEY_AFTER + 1
+            await a.replicate()
+            assert H in b.store
+            a._touched[H] = before = time.time() - 100
+            await b.replicate()  # b just got it, so it doesn't send it back
+            assert a._touched[H] == before
+        finally:
+            await stop_all([a, b])
+
+    run(go())

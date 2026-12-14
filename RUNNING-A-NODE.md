@@ -64,10 +64,13 @@ joins through it. A small rented server keeps your home address out of it.
        systemctl --user restart hashlinks
        systemctl --user enable --now hashlinks-seed.timer
 
-   The seed timer imports the checksum lists in `contrib/seeds.txt` ten
-   minutes after boot and every two weeks after that; the node then
-   announces them again every day. The service expects the repository
-   copy at `~/hashlinks`, which step 5 put there.
+   The seed timer imports the sources in `contrib/seeds.txt` (checksum
+   lists, Debian and Ubuntu package indexes and popular PyPI packages,
+   about 250,000 files) ten minutes after boot and every two weeks after
+   that; the node then announces them again every day. Each node takes
+   1,000 links a minute from one computer, so a full run takes a few
+   hours, and holding them all uses about 250 MB of memory. The service
+   expects the repository copy at `~/hashlinks`, which step 5 put there.
 
 9. **Share it.** Add `ADDRESS:4747` to `hashlinks/nodes.txt` in a pull
    request. New copies of hashlinks read that list when they know no

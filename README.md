@@ -203,6 +203,8 @@ anyone can add their own (see PLUGINS.md).
     hashlinks import checksums https://releases.ubuntu.com/24.04/SHA256SUMS
     hashlinks import wayback example.com/files/
     hashlinks import commons "Category name"
+    hashlinks import packages https://deb.debian.org/debian/dists/trixie/main/binary-amd64/Packages.xz
+    hashlinks import pypi top:1000
     hashlinks node                   # serve others and keep your links alive
     hashlinks plugins                # the plugins that find links, and which are on
 
@@ -284,8 +286,14 @@ downloading them. Each source is an import plugin:
 - `checksums ADDRESS`: a `SHA256SUMS`-style list that a project publishes
   next to its downloads, like Linux install images. Each file in the list
   is linked to the address beside it, after a quick check that it's there.
-  `contrib/seeds.txt` lists some to start with, and `contrib/seed.sh`
-  imports them all.
+- `packages ADDRESS`: a Debian or Ubuntu repository's `Packages.xz` index,
+  which gives the hash of every `.deb` in it (tens of thousands). These are
+  the files in `/var/cache/apt/archives`.
+- `pypi top:N` or `pypi NAME,NAME`: the files of each Python package's
+  newest release on PyPI, for the N most downloaded or the ones named.
+
+`contrib/seeds.txt` lists sources to start with, and `contrib/seed.sh`
+imports them all.
 
 `--limit` (default 1000) caps how many, and `--dry-run` shows what would be
 announced. Imported links count as unchecked until someone confirms them.
