@@ -44,7 +44,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 K = 20  # nodes that hold each record, and bucket size
 ALPHA = 3  # parallel queries during a lookup

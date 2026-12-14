@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-14)
 
 - `torrent FILE`: makes the file's standard torrent, built by fixed rules
   (TORRENTS.md) so that everyone with the same file makes the same
