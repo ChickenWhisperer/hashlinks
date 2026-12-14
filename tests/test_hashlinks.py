@@ -1165,7 +1165,7 @@ def test_lookup_takes_folders(home, tmp_path, capsys):
     run(go())
     out = capsys.readouterr().out
     assert "missing.txt: neither a file nor" in out
-    assert "https://example.com/a.txt" in out and "1 of 1 file(s) in the folder(s) have known links" in out
+    assert "https://example.com/a.txt" in out and "1 of 1 file(s) have known links" in out
     assert ".secret" not in out
 
 

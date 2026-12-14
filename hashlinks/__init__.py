@@ -1724,7 +1724,7 @@ async def cmd_lookup(args):
             targets.append(target)
     if not targets:
         sys.exit("Nothing to look up.")
-    unknown = 0
+    unknown = looked = with_links = 0
     node = await client_node(args, db)
     for target in targets:
         try:
@@ -1740,6 +1740,8 @@ async def cmd_lookup(args):
             links += [lk for lk in found if lk["url"] not in known]
         else:
             broken = []
+        looked += 1
+        with_links += bool(links)
         if not links and target in from_folders:
             unknown += 1
             continue
@@ -1770,8 +1772,9 @@ async def cmd_lookup(args):
             print(f"  {lk['url']}  [{', '.join(extra)}]{note}")
         n, sites = safety_summary(links)
         print(f"  {n} checked link(s) on {sites} site(s)")
-    if from_folders:
-        print(f"{len(from_folders) - unknown} of {len(from_folders)} file(s) in the folder(s) have known links.")
+    if looked > 1 or from_folders:
+        hidden = f" (the {unknown} from folders without any aren't listed)" if unknown else ""
+        print(f"{with_links} of {looked} file(s) have known links{hidden}.")
     for lp in lookups:
         line = call_plugin(lp, "summary")
         if line:
