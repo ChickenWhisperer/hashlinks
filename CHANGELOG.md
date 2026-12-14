@@ -28,6 +28,7 @@
 - `lookup` now shares the links its lookup plugins find, so the next lookup
   gets them from the network instead of asking that service again.
   `--no-share` turns it off.
+- `lookup` on more than one file shows a counter while it works.
 - New lookup plugin `wikimedia`: asks Wikimedia Commons for each file by
   its SHA-1.
 

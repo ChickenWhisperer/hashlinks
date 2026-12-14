@@ -1748,10 +1748,13 @@ async def cmd_lookup(args):
         sys.exit("Nothing to look up.")
     unknown = looked = with_links = shared = 0
     node = await client_node(args, db)
-    for target in targets:
+    for i, target in enumerate(targets, 1):
+        if len(targets) > 1:
+            progress(i, len(targets), "looking up file", keep=False)
         try:
             hashes, size, path = resolve_target(target)
         except OSError as e:
+            clear_progress()
             print(f"skipped {target}: can't read it ({e})")
             continue
         links = await node.lookup_file(hashes)
@@ -1768,6 +1771,7 @@ async def cmd_lookup(args):
         if not links and target in from_folders:
             unknown += 1
             continue
+        clear_progress()
         print(f"{path or target}")
         for lk in broken:
             print(f"  skipped {lk['url']}: {lk['note']}")
@@ -1797,6 +1801,7 @@ async def cmd_lookup(args):
             print(f"  {lk['url']}  [{', '.join(extra)}]{note}")
         n, sites = safety_summary(links)
         print(f"  {n} checked link(s) on {sites} site(s)")
+    clear_progress()
     if looked > 1 or from_folders:
         hidden = f" (the {unknown} from folders without any aren't listed)" if unknown else ""
         print(f"{with_links} of {looked} file(s) have known links{hidden}.")
@@ -1808,10 +1813,16 @@ async def cmd_lookup(args):
         print(f"Shared {shared} link(s) the plugins found, so the next lookup finds them on the network.")
 
 
-def progress(i, n, what):
+def progress(i, n, what, keep=True):
     """A one-line counter that rewrites itself, only when someone is watching."""
     if sys.stdout.isatty():
-        print(f"\r  {what} {i}/{n}", end="" if i < n else "\n", flush=True)
+        print(f"\r  {what} {i}/{n}", end="" if i < n or not keep else "\n", flush=True)
+
+
+def clear_progress():
+    """Wipe a counter line before printing something else in its place."""
+    if sys.stdout.isatty():
+        print("\r\033[K", end="", flush=True)
 
 
 async def cmd_scan(args):
