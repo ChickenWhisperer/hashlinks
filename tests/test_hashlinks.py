@@ -668,7 +668,7 @@ def test_cli_import_then_lookup(home, monkeypatch, tmp_path, capsys):
                     None, hl.main, ["import", "wayback", "example.com/", "--bootstrap", boot, "--allow-private"]
                 )
             out = capsys.readouterr().out
-            assert "Announced 1 link(s) for 1 file(s)" in out
+            assert "Announced links for 1 of 1 file(s)" in out
             await loop.run_in_executor(None, hl.main, ["lookup", str(f), "--allow-private"])
             out = capsys.readouterr().out
             assert "web.archive.org/web/20210101000000id_/http://example.com/local.pdf" in out
@@ -2093,3 +2093,73 @@ def test_github_releases():
     for bad in ("nope", "a/b/c", "../x"):
         with pytest.raises(ValueError):
             github.parse_repos(bad)
+
+
+def test_one_slow_answer_doesnt_drop_a_node():
+    async def go():
+        nodes = await make_net(2)
+        client = hl.Node(allow_private=True, timeout=0.5)
+        try:
+            assert await hl.join(client, [("127.0.0.1", nodes[0].port)])
+            assert len(client.table) == 2
+            gone = hl.Contact("ab" * 32, "127.0.0.1", 1)  # nothing listens on port 1
+            client.table.add(gone)
+            for _ in range(hl.DROP_AFTER_FAILS - 1):
+                assert await client.rpc(gone, {"type": "ping"}) is None
+            assert gone.id in {c.id for c in client.table.all()}
+            assert await client.rpc(gone, {"type": "ping"}) is None
+            assert gone.id not in {c.id for c in client.table.all()}
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+def test_announce_joins_again_after_losing_every_node():
+    async def go():
+        nodes = await make_net(2)
+        client = hl.Node(allow_private=True)
+        try:
+            assert await hl.join(client, [("127.0.0.1", nodes[0].port)])
+            for c in client.table.all():  # as if every node had timed out
+                client.table.remove(c.id)
+            assert len(client.table) == 0
+            took = await client.announce("sha256:" + H, [{"url": "https://example.com/x", "size": 1}])
+            assert took == 2 and len(client.table) == 2
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
+def test_import_stops_when_no_node_answers(home, monkeypatch, capsys):
+    rows = [{"url": f"https://example.com/{i}", "size": 1} for i in range(30)]
+
+    class Many(hl.ImportPlugin):
+        name = "many"
+        description = "a list"
+        what = "anything"
+
+        def records(self, what, limit):
+            for i, r in enumerate(rows):
+                yield f"sha256:{i:064x}", r
+
+    async def nothing_takes(self, label, links):
+        return 0
+
+    monkeypatch.setattr(hl, "IMPORT_RETRY_WAIT", 0)
+    monkeypatch.setattr(hl.Node, "announce", nothing_takes)
+
+    async def go():
+        nodes = await make_net(1)
+        try:
+            args = ["import", "many", "x", "--bootstrap", f"127.0.0.1:{nodes[0].port}", "--allow-private"]
+            monkeypatch.setattr(hl, "load_plugins", lambda: {"many": (Many, "test")})
+            await asyncio.get_running_loop().run_in_executor(None, hl.main, args)
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+    out = capsys.readouterr().out
+    assert "Announced links for 0 of 30 file(s)" in out
+    assert f"Stopped after {hl.IMPORT_GIVE_UP}" in out and "Run the same import again later" in out

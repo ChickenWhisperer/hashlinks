@@ -52,6 +52,9 @@ ID_BITS = 256
 TTL = 30 * 24 * 3600  # a link fades this long after its last announce
 REPUBLISH_EVERY = 24 * 3600  # how often a node re-announces its own links
 REPLICATE_EVERY = 3600  # how often a node copies what it holds to the closest nodes
+DROP_AFTER_FAILS = 3  # requests to a node that fail in a row before it's dropped from the routing table
+IMPORT_GIVE_UP = 10
+IMPORT_RETRY_WAIT = 10  # seconds  # files in a row that no node took before an import stops and says so
 REPLICATE_KEY_AFTER = 12 * 3600  # a hash stored or copied more recently than this isn't copied again
 VOLUNTEER_EVERY = 600  # how often a node with a check budget checks one link
 RECHECK_AFTER = 7 * 24 * 3600
@@ -789,6 +792,13 @@ class Contact:
         return f"Contact({self.id[:8]}, {self.host}:{self.port})"
 
 
+def write_held(path, records):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"version": 1, "records": records}, f, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
 class RoutingTable:
     def __init__(self, own_id):
         self.own = own_id
@@ -896,6 +906,8 @@ class Node:
         self._rate = {}
         self._sent, self._pace_locks, self._limits = {}, {}, {}
         self._touched = {}  # key -> when it was last stored here or copied to other nodes
+        self._fails = {}  # node id -> requests to it that failed in a row
+        self.joined_through = []  # the addresses this node joined through, to join again if it loses touch
         self._tasks = []
         self.held_path = held_path  # where a serving node keeps what it holds between restarts
 
@@ -938,13 +950,12 @@ class Node:
         if not self.held_path:
             return
         out = []
-        for key, rec in self.store.items():
+        for key, rec in list(self.store.items()):
             label = self.kinds.get(key) or "sha256:" + key
             out.append({"hash": label, "links": [dict(v, url=u) for u, v in rec.items()]})
-        tmp = self.held_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "records": out}, f, separators=(",", ":"))
-        os.replace(tmp, self.held_path)
+        # writing a big file takes seconds; doing it here would leave every request waiting meanwhile,
+        # and senders whose request times out drop this node from their list
+        await asyncio.get_running_loop().run_in_executor(None, write_held, self.held_path, out)
 
     def load_held(self):
         """Take back what this node held before it stopped, minus what has expired since."""
@@ -1164,8 +1175,14 @@ class Node:
                 raise ValueError("bad reply")
         except Exception:
             if cid:
-                self.table.remove(cid)
+                # one slow answer (a busy node, a dropped packet) shouldn't cost a node its place
+                self._fails[cid] = self._fails.get(cid, 0) + 1
+                if self._fails[cid] >= DROP_AFTER_FAILS:
+                    self.table.remove(cid)
+                    self._fails.pop(cid, None)
             return None
+        if cid:
+            self._fails.pop(cid, None)
         rid = reply.get("id")
         if rid == self.id:
             return None  # that address is this node itself
@@ -1292,6 +1309,10 @@ class Node:
         if not links:
             return 0
         nodes = await self.lookup_nodes(key)
+        if not nodes and self.joined_through:
+            # lost touch with every node; join again through the addresses it joined through
+            await self.bootstrap(self.joined_through)
+            nodes = await self.lookup_nodes(key)
         msg = {"type": "store", "key": key, "hash": label, "links": links}
         replies = await asyncio.gather(*(self.send_store(c, msg) for c in nodes))
         took = sum(1 for r in replies if r and r.get("ok"))
@@ -1516,9 +1537,13 @@ def default_nodes(tor=False):
 async def join(node, addrs, tor=False):
     """Join through the given or remembered nodes, falling back to the published list."""
     if addrs and await node.bootstrap(addrs):
+        node.joined_through = list(addrs)
         return True
     fallback = [a for a in default_nodes(tor) if a not in addrs]
-    return bool(fallback) and await node.bootstrap(fallback)
+    if fallback and await node.bootstrap(fallback):
+        node.joined_through = fallback
+        return True
+    return False
 
 
 async def client_node(args, db):
@@ -2479,13 +2504,28 @@ async def cmd_import(args):
         mins = -(-len(grouped) // STORE_PACE)
         print(f"Nodes take a few hundred files a minute from one computer, so this can take up to {mins} minutes.")
     db.add_mine_many([(label, lk["url"], lk.get("size"), None, "imported") for label, lk in records])
+    in_a_row = 0
     for label, links in grouped.items():
-        if not await node.announce(label, links):
-            missed += 1
+        took = await node.announce(label, links)
+        if not took:
+            await asyncio.sleep(IMPORT_RETRY_WAIT)  # a node may be busy for a moment; try once more
+            took = await node.announce(label, links)
         done += 1
+        if took:
+            in_a_row = 0
+        else:
+            missed += 1
+            in_a_row += 1
+            if in_a_row >= IMPORT_GIVE_UP:
+                break
         if done % 100 == 0:
             print(f"  announced {done} of {len(grouped)}")
-    print(f"Announced {len(records)} link(s) for {len(grouped) - missed} file(s).")
+    print(f"Announced links for {done - missed} of {len(grouped)} file(s).")
+    if done < len(grouped):
+        print(
+            f"Stopped after {done}: no node took the last {in_a_row} files, even after joining again. "
+            "Run the same import again later; sharing a file twice does no harm."
+        )
     if missed:
         print(f"No node took the links for {missed} file(s); a running `hashlinks node` will try again daily.")
     print("They count as unchecked until someone downloads and confirms them.")

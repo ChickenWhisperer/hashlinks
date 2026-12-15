@@ -12,6 +12,13 @@
 - Nodes now take 1,000 stores a minute from one sender and tell senders
   their limit, so imports go about five times faster. Older nodes still get
   the slower pace.
+- Big imports lost most of their files once a node was slow to answer: one
+  timed-out request dropped that node, and after both were dropped every
+  remaining file failed in seconds (the first seed shared about 60,000 of
+  250,000). Now a node is only dropped after 3 failures in a row, a sender
+  that has lost every node joins again, a node saves what it holds without
+  pausing its answers, and an import that still can't reach anyone stops
+  and says so instead of running through the rest.
 - The seed list now takes FreeBSD 15.1 and 14.4; 14.3 had moved off the
   download site.
 - New import plugins: `packages` reads a Debian or Ubuntu `Packages.xz`
