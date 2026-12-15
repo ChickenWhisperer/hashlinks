@@ -535,6 +535,9 @@ def archive_query(name):
 
 class ArchiveSearch(NamePlugin):
     name = "archive-search"
+    # each result is a file whose SHA-1 matched, often under another name, so it's checked as it is
+    # instead of being taken for a page to look for links on
+    results_are_files = True
     description = (
         "searches the Internet Archive for file names and their words, then keeps only files whose SHA-1, "
         "which the Archive publishes, matches yours"

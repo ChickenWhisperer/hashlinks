@@ -3259,3 +3259,43 @@ def test_find_by_name_skips_own_work_unless_asked(home, tmp_path, capsys):
         )
     )
     assert len(asked) == 1 and "Rocktopus.gcode" in capsys.readouterr().out
+
+
+def test_find_by_name_keeps_a_hash_match_stored_under_another_name(home, web, tmp_path):
+    base, root = web
+    mine = tmp_path / "Tool (1).zip"
+    mine.write_bytes((root / "file.bin").read_bytes())
+    hashes, size = hl.file_hashes(str(mine))
+
+    class ByHash(hl.NamePlugin):
+        name = "by-hash"
+        results_are_files = True
+
+        def sites(self):
+            return ["archive.example"]
+
+        def search(self, site, name, size, hashes):
+            return [base + "/file.bin"]
+
+    class Args:
+        allow_private = True
+        max_check = 1 << 30
+
+    async def go():
+        nodes = await make_net(2)
+        client = hl.Node(allow_private=True)
+        try:
+            await hl.join(client, [("127.0.0.1", nodes[0].port)])
+            return await hl.find_by_name(
+                client,
+                hl.LocalDB(),
+                [ByHash()],
+                [(str(mine), hashes, size)],
+                Args,
+                clock=hl.SiteClock(0),
+                ask=lambda q: "y",
+            )
+        finally:
+            await stop_all(nodes)
+
+    assert run(go()) == {str(mine): [base + "/file.bin"]}

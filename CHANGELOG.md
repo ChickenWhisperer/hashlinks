@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `archive-search`: a file the Archive holds under another name (a match by
+  SHA-1, like `Tool v2.zip` for your `Tool (1).zip`) was taken for a web
+  page and lost before it was checked. It's now checked and shared.
+
 - `--by-name` skips files that look like your own work, so searches (and
   Brave's monthly allowance) go to files that can be found: G-code sliced
   for a printer, 3MF files exported from a CAD program or saved with a

@@ -2685,9 +2685,13 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
             results = [u for u in results if downloadable(u) and not link_problem(u, args.allow_private)]
             pages = []
             try:
-                cands = await loop.run_in_executor(
-                    None, name_candidates, results, name, links_on_page, pages, getattr(p, "pages", None)
-                )
+                if getattr(p, "results_are_files", False):
+                    # the plugin already matched these to the file by hash, whatever they're called there
+                    cands = list(dict.fromkeys(results))
+                else:
+                    cands = await loop.run_in_executor(
+                        None, name_candidates, results, name, links_on_page, pages, getattr(p, "pages", None)
+                    )
             except Exception as e:  # one bad page shouldn't end the whole search
                 print(f"  couldn't read the result pages from {site}: {e}")
                 cands = [u for u in results if same_name(u, name)]
