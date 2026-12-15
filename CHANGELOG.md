@@ -12,6 +12,8 @@
 - Nodes now take 1,000 stores a minute from one sender and tell senders
   their limit, so imports go about five times faster. Older nodes still get
   the slower pace.
+- The seed list now takes FreeBSD 15.1 and 14.4; 14.3 had moved off the
+  download site.
 - New import plugins: `packages` reads a Debian or Ubuntu `Packages.xz`
   index (every `.deb` and its hash) and `pypi` reads PyPI's published
   hashes for the most downloaded Python packages. The seed list now has

@@ -16,7 +16,8 @@ https://geo.mirror.pkgbuild.com/iso/latest/sha256sums.txt
 https://downloads.openwrt.org/releases/24.10.2/targets/x86/64/sha256sums
 https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc
 https://mirrors.kernel.org/linuxmint/stable/22.2/sha256sum.txt
-https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/14.3/CHECKSUM.SHA256-FreeBSD-14.3-RELEASE-amd64
+https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/15.1/CHECKSUM.SHA256-FreeBSD-15.1-RELEASE-amd64
+https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/14.4/CHECKSUM.SHA256-FreeBSD-14.4-RELEASE-amd64
 https://nodejs.org/dist/v26.15.0/SHASUMS256.txt
 https://nodejs.org/dist/v24.24.0/SHASUMS256.txt
 
