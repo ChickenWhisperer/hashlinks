@@ -19,6 +19,8 @@
   `--use searxng` starts one on this computer at the first search (after
   you've typed y), listening only to this computer, with its add-ons off so
   it fetches nothing else, and stops it at the end.
+- `--by-name` no longer stops when a result page breaks off midway; that
+  page is skipped.
 - `--by-name` says when a search engine refused a search and why, and stops
   asking an engine that refused three in a row for the rest of the run.
 - The `--by-name` warning lists everyone who receives the names, including

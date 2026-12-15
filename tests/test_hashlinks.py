@@ -2569,3 +2569,31 @@ def test_searxng_says_when_an_engine_refuses_and_stops_asking_it(monkeypatch):
             why = sx.note("brave")
         assert why.startswith("Brave Search refused: too many requests") and "left out after 3" in why
         assert sx.sites() == ["mojeek"]
+
+
+def test_a_page_that_breaks_off_midway_is_skipped(monkeypatch):
+    monkeypatch.setattr(hl, "link_problem", lambda url, allow_private=False: None)  # let it read 127.0.0.1
+
+    class Cut(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"400\r\n<a href='/Tool.zip'>")  # promises 1024 bytes, then hangs up
+            self.wfile.flush()
+            self.close_connection = True
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Cut)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}/page"
+        assert hl.links_on_page(url, "Tool.zip") == []
+        assert hl.name_candidates([url], "Tool.zip") == []
+    finally:
+        srv.shutdown()

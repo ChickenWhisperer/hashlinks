@@ -119,7 +119,7 @@ class SearXNG(NamePlugin):
                 get_json(f"{base}/config", timeout=5)
                 self.own = proc
                 return base
-            except (OSError, ValueError):
+            except Exception:
                 time.sleep(0.5)
         with open(os.path.join(folder, "log.txt")) as f:
             tail = f.read()[-600:]
@@ -152,7 +152,7 @@ class SearXNG(NamePlugin):
         params = {"q": f'"{name}"', "format": "json", "engines": engine}
         try:
             data = get_json(f"{self.base}/search?{urllib.parse.urlencode(params)}", timeout=30)
-        except (OSError, ValueError) as e:
+        except Exception as e:
             self.failed[engine] = str(e)
             self.said[site] = f"your SearXNG didn't answer: {e}"
             self.strikes[engine] = self.strikes.get(engine, 0) + 1
@@ -249,7 +249,7 @@ class ArchiveSearch(NamePlugin):
         params = [("q", f'"{name}"'), ("fl[]", "identifier"), ("rows", "5"), ("output", "json")]
         try:
             data = get_json(f"{base}/advancedsearch.php?{urllib.parse.urlencode(params)}", timeout=30)
-        except (OSError, ValueError) as e:
+        except Exception as e:
             self.stopped = f"its search couldn't be reached ({e})"
             return []
         docs = ((data.get("response") or {}).get("docs") or []) if isinstance(data, dict) else []
@@ -261,7 +261,7 @@ class ArchiveSearch(NamePlugin):
                 continue
             try:
                 files = get_json(f"{base}/metadata/{urllib.parse.quote(ident)}/files", timeout=30)
-            except (OSError, ValueError):
+            except Exception:
                 continue
             for f in (files.get("result") or []) if isinstance(files, dict) else []:
                 fname, sha1 = f.get("name"), (f.get("sha1") or "").lower()

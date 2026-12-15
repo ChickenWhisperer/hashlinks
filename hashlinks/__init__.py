@@ -2155,7 +2155,7 @@ def links_on_page(url, name, timeout=20):
                 return []
             body = resp.read(MAX_PAGE).decode("utf-8", "replace")
             base = resp.geturl()
-    except (OSError, ValueError):
+    except Exception:  # a page that breaks off midway (http.client.IncompleteRead), or any other failure
         return []
     parser = _Hrefs()
     try:
@@ -2281,7 +2281,11 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
             searches += 1
             results = await loop.run_in_executor(None, plugin_urls, p, "search", site, name, size, hashes)
             results = [u for u in results if downloadable(u) and not link_problem(u, args.allow_private)]
-            cands = await loop.run_in_executor(None, name_candidates, results, name)
+            try:
+                cands = await loop.run_in_executor(None, name_candidates, results, name)
+            except Exception as e:  # one bad page shouldn't end the whole search
+                print(f"  couldn't read the result pages from {site}: {e}")
+                cands = [u for u in results if same_name(u, name)]
             good = []
             for u in cands:
                 res = await loop.run_in_executor(
