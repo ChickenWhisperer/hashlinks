@@ -281,6 +281,17 @@ plain to search for are left out, and the list says which. The search sites
 see the names and your computer's address, so it refuses to run with
 `--tor` rather than look private when it isn't. Nodes never see names.
 
+Files that look like your own work aren't searched for either, because a
+copy of them is almost never on the web and searching their names only
+brings back pages about something else: G-code sliced for your printer, a
+3MF exported from a CAD program like Fusion or saved with a sliced print
+job, and names with a slicer's print time (`_41m32s`), a CAD export ending
+(`-Body`) or a common word like `BASE.stl`. A 3MF that names its designer
+or the site it came from is still searched for. This is read on your
+computer, using the `file` command when it's installed (the Nix package
+includes it). The list before the y says which files were skipped and why,
+and `--search-all` searches for them too.
+
 ##### Which search engines
 
 SearXNG fetches search engines' result pages the way a program does, so

@@ -2567,7 +2567,13 @@ class SiteClock:
         self.next[site] = time.monotonic() + max(self.gap, at_least or 0)
 
 
-def confirm_names(to_send, skipped, recipients, ask=input):
+def own_work(path):
+    from hashlinks.own import probably_own
+
+    return probably_own(path)
+
+
+def confirm_names(to_send, skipped, recipients, ask=input, own=()):
     """Show exactly what would be sent and where, and go on only if the person types y."""
     print()
     print("WARNING: --by-name sends file names to outside search services.")
@@ -2590,6 +2596,12 @@ def confirm_names(to_send, skipped, recipients, ask=input):
             print(f"  {n}  ({why})")
         if len(skipped) > 20:
             print(f"  ...and {len(skipped) - 20} more")
+    if own:
+        print(f"Not searching for {len(own)} file(s) that look like your own work (--search-all searches them too):")
+        for n, why in own[:20]:
+            print(f"  {n}  ({why})")
+        if len(own) > 20:
+            print(f"  ...and {len(own) - 20} more")
     try:
         answer = ask("Type y to send these names, anything else to stop: ")
     except EOFError:
@@ -2605,23 +2617,29 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
     if not sites:
         print("No name search plugin could start, so nothing was searched.")
         return {}
-    to_send, skipped, todo = [], [], []
+    to_send, skipped, todo, own = [], [], [], []
+    search_all = getattr(args, "search_all", False)
     for path, hashes, size in files:
         name = os.path.basename(path)
         why = name_problem(name)
+        mine = None if why or search_all else own_work(path)
         if why:
             skipped.append((name, why))
+        elif mine:
+            own.append((name, mine))
         else:
             todo.append((path, hashes, size))
             if name not in to_send:
                 to_send.append(name)
     if not todo:
         print("Every name was left out, so nothing was searched:")
-        for n, why in skipped[:20]:
+        for n, why in (skipped + own)[:20]:
             print(f"  {n}  ({why})")
+        if own:
+            print("--search-all searches for the ones that look like your own work too.")
         return {}
     recipients = [line for p in plugins for line in (call_plugin(p, "recipients") or [])]
-    if not confirm_names(to_send, skipped, recipients, ask=ask):
+    if not confirm_names(to_send, skipped, recipients, ask=ask, own=own):
         print("Nothing was sent.")
         return {}
     loop = asyncio.get_running_loop()
@@ -3667,6 +3685,12 @@ def main(argv=None):
         action="store_true",
         help="search for files nothing was found for by their names, with a name search plugin "
         "(sends the names, after asking you)",
+    )
+    p.add_argument(
+        "--search-all",
+        action="store_true",
+        help="with --by-name, also search for files that look like your own work (sliced print jobs, "
+        "CAD exports, names like BASE.stl), which are skipped by default",
     )
     p.add_argument(
         "-v",

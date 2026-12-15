@@ -17,7 +17,8 @@
           src = ./.;
           build-system = [ pkgs.python3Packages.setuptools ];
           # `lookup --by-name --use searxng` starts this SearXNG for itself when HASHLINKS_SEARXNG isn't set
-          makeWrapperArgs = [ "--suffix" "PATH" ":" "${pkgs.searxng}/bin" ];
+          # `--by-name` uses `file` to tell what a file is before deciding whether it's worth searching for
+          makeWrapperArgs = [ "--suffix" "PATH" ":" "${pkgs.searxng}/bin:${pkgs.file}/bin" ];
           # The tests run in CI; some need git and local sockets, which the build sandbox may not allow.
           doCheck = false;
           pythonImportsCheck = [ "hashlinks" ];

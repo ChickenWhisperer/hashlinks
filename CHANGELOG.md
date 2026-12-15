@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `--by-name` skips files that look like your own work, so searches (and
+  Brave's monthly allowance) go to files that can be found: G-code sliced
+  for a printer, 3MF files exported from a CAD program or saved with a
+  sliced print job, and names with a slicer's print time, a CAD export
+  ending like `-Body`, or a common word like `BASE`. It reads the files on
+  this computer, with the `file` command when it's there. The list before
+  the y shows what was skipped and why; `--search-all` searches them too.
+
 - New import plugins for app catalogues that publish each installer's
   SHA-256: `winget` (Windows; newest version of each app), `scoop` (a Scoop
   bucket), `homebrew-cask` (macOS), `fdroid` (an F-Droid repository) and
