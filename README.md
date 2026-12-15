@@ -494,28 +494,12 @@ downloaded at all.
 How many links one node holds, and how much of one example Downloads
 folder has known links, measured now and then. Only the counts are kept,
 in `docs/progress.csv`; `tools/progress.py` adds a measurement and redraws
-these graphs. Both graphs share one time axis, with a point for each
-measurement of either count, and a count stays level until it's measured
-again.
+this graph. Links use the left axis and the share of files the right one;
+the dashed line is the most there could be, every file in the folder. Time
+runs to scale, in UTC, with a dot for each measurement.
 
 <!-- progress:start -->
-```mermaid
-%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#1d4ed8"}}}}%%
-xychart-beta
-    title "Links one node holds"
-    x-axis ["Dec 14 10:13", "Dec 14 11:18", "Dec 14 11:27", "Dec 14 12:01", "Dec 15 00:05", "Dec 15 01:08", "Dec 15 01:52", "Dec 15 03:57", "Dec 15 05:38"]
-    y-axis "links" 0 --> 72657
-    line [465, 465, 4467, 18541, 60547, 60547, 60547, 60547, 60547]
-```
-
-```mermaid
-%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#1d4ed8"}}}}%%
-xychart-beta
-    title "Files with known links, in one example Downloads folder"
-    x-axis ["Dec 14 10:13", "Dec 14 11:18", "Dec 14 11:27", "Dec 14 12:01", "Dec 15 00:05", "Dec 15 01:08", "Dec 15 01:52", "Dec 15 03:57", "Dec 15 05:38"]
-    y-axis "% of files" 0 --> 100
-    line [0, 0, 0, 0, 0, 1.3, 27.3, 26.9, 26.9]
-```
+![Links one node holds (left axis), and the share of one example Downloads folder's files with known links (right axis), over time](docs/progress.svg)
 <!-- progress:end -->
 
 ## Limits

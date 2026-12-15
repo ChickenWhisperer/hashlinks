@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep the README's progress graphs up to date.
+"""Keep the README's progress graph up to date.
 
 docs/progress.csv holds one row per measurement: when (UTC), how many links one node holds,
 and how many files of one example Downloads folder have known links. Only those counts are
@@ -10,8 +10,8 @@ kept: never a file name, a path or a hash.
     python3 tools/progress.py draw
 
 `add` takes the first line `hashlinks held` prints on a node and the summary line of a
-`lookup`, in either order (or just one of them), adds a row and redraws the graphs.
-`draw` only redraws them, after the CSV was edited by hand.
+`lookup`, in either order (or just one of them), adds a row and redraws the graph (docs/progress.svg).
+`draw` only redraws it, after the CSV was edited by hand.
 """
 
 import csv
@@ -23,9 +23,9 @@ import sys
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CSV = os.path.join(HERE, "docs", "progress.csv")
 README = os.path.join(HERE, "README.md")
+SVG = os.path.join(HERE, "docs", "progress.svg")
 START, END = "<!-- progress:start -->", "<!-- progress:end -->"
 FIELDS = ["time", "links", "found", "files"]
-MOST = 30  # points shown on a graph; older ones are thinned out evenly
 
 
 def read_rows():
@@ -49,74 +49,142 @@ def parse(lines):
     return row
 
 
-def thin(points):
-    if len(points) <= MOST:
-        return points
-    step = (len(points) - 1) / (MOST - 1)
-    return [points[round(i * step)] for i in range(MOST)]
+def nice_top(n):
+    """The smallest 1, 2 or 5 times a power of ten that's at least n."""
+    n, scale = max(n, 10), 1
+    while True:
+        for m in (1, 2, 5):
+            if m * scale >= n:
+                return m * scale
+        scale *= 10
 
 
-def at(points, moments):
-    """The latest measurement at or before each moment (the first one before any was taken)."""
-    out = []
-    for m in moments:
-        before = [v for t, v in points if t <= m]
-        out.append(before[-1] if before else points[0][1])
+def hour_ticks(first, last, most=7):
+    """Whole hours (or days) along the time axis, no more than `most` of them."""
+    span = max((last - first).total_seconds() / 3600, 1)
+    step = next((h for h in (1, 2, 3, 6, 12, 24, 48, 168, 720) if span / h <= most - 1), 720)
+    start = first.replace(minute=0, second=0, microsecond=0)
+    start -= datetime.timedelta(hours=start.hour % step) if step < 24 else datetime.timedelta(hours=start.hour)
+    out, t = [], start
+    while t <= last:
+        if t >= first:
+            out.append(t)
+        t += datetime.timedelta(hours=step)
     return out
 
 
-def labels(times):
-    """Hours while the graph spans a couple of days, dates after that."""
+def esc(text):
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+W, H = 760, 400
+LEFT, RIGHT, TOP, BOTTOM = 80, 80, 70, 70
+STYLE = """
+  text { font: 13px sans-serif; fill: #24292f; }
+  .axis { stroke: #57606a; stroke-width: 1; fill: none; }
+  .grid { stroke: #d0d7de; stroke-width: 1; }
+  .links { stroke: #1d4ed8; fill: #1d4ed8; }
+  .share { stroke: #b45309; fill: #b45309; }
+  text.links, text.share { stroke: none; font-weight: bold; }
+  .line { stroke-width: 3; fill: none; }
+  .max { stroke-dasharray: 8 6; stroke-width: 2; fill: none; }
+  @media (prefers-color-scheme: dark) {
+    text { fill: #e6edf3; }
+    .axis { stroke: #8b949e; }
+    .grid { stroke: #30363d; }
+    .links { stroke: #60a5fa; fill: #60a5fa; }
+    .share { stroke: #f59e0b; fill: #f59e0b; }
+  }
+"""
+
+
+def svg(links, share):
+    """One graph: links on the left axis, the share of files on the right, time to scale below."""
+    times = sorted({t for t, _ in links} | {t for t, _ in share})
     if not times:
-        return []
-    span = times[-1] - times[0]
-    fmt = "%b %d %H:%M" if span <= datetime.timedelta(days=2) else "%Y-%m-%d"
-    return [t.strftime(fmt) for t in times]
+        return None
+    first, last = times[0], times[-1]
+    if first == last:
+        first, last = first - datetime.timedelta(hours=1), last + datetime.timedelta(hours=1)
+    pw, ph = W - LEFT - RIGHT, H - TOP - BOTTOM
+    top_links = nice_top(max([v for _, v in links], default=0) * 1.1)
 
+    def x(t):
+        return LEFT + pw * (t - first).total_seconds() / (last - first).total_seconds()
 
-COLOR = "#1d4ed8"  # a dark blue that still shows on GitHub's dark background
+    def y(v, top):
+        return TOP + ph * (1 - v / top)
 
-
-def chart(title, y_label, moments, points, top=None):
-    if not points:
-        return f"_{title}: no measurements yet._\n"
-    values = at(points, moments)
-    xs = ", ".join(f'"{x}"' for x in labels(moments))
-    hi = top if top is not None else max(10, int(max(values) * 1.2) + 1)
-    vs = ", ".join(f"{v:g}" for v in values)
-    theme = '{"themeVariables": {"xyChart": {"plotColorPalette": "' + COLOR + '"}}}'
-    return (
-        "```mermaid\n"
-        f"%%{{init: {theme}}}%%\n"
-        "xychart-beta\n"
-        f'    title "{title}"\n'
-        f"    x-axis [{xs}]\n"
-        f'    y-axis "{y_label}" 0 --> {hi}\n'
-        f"    line [{vs}]\n"
-        "```\n"
+    out = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">',
+        f"<style>{STYLE}</style>",
+        f'<text x="{W / 2}" y="24" text-anchor="middle" style="font-size:16px">'
+        "Links one node holds, and how much of one example Downloads folder has known links</text>",
+    ]
+    for i in range(6):  # gridlines and both y-axes' labels
+        yy = TOP + ph * i / 5
+        out.append(f'<line class="grid" x1="{LEFT}" x2="{LEFT + pw}" y1="{yy:.1f}" y2="{yy:.1f}"/>')
+        out.append(
+            f'<text class="links" x="{LEFT - 8}" y="{yy + 4:.1f}" text-anchor="end">{top_links * (5 - i) // 5:,}</text>'
+        )
+        out.append(f'<text class="share" x="{LEFT + pw + 8}" y="{yy + 4:.1f}">{20 * (5 - i)}%</text>')
+    out.append(f'<path class="axis" d="M{LEFT},{TOP} V{TOP + ph} H{LEFT + pw} V{TOP}"/>')
+    out.append(
+        f'<text class="links" transform="translate(18,{TOP + ph / 2}) rotate(-90)" text-anchor="middle">links</text>'
     )
+    out.append(
+        f'<text class="share" transform="translate({W - 14},{TOP + ph / 2}) rotate(90)" text-anchor="middle">'
+        "% of files with known links</text>"
+    )
+    day = None
+    for t in hour_ticks(first, last):  # the time of day on each tick, and the date where it changes
+        xx = x(t)
+        out.append(f'<line class="axis" x1="{xx:.1f}" x2="{xx:.1f}" y1="{TOP + ph}" y2="{TOP + ph + 6}"/>')
+        out.append(f'<text x="{xx:.1f}" y="{TOP + ph + 22}" text-anchor="middle">{t:%H:%M}</text>')
+        if t.date() != day:
+            day = t.date()
+            out.append(f'<text x="{xx:.1f}" y="{TOP + ph + 40}" text-anchor="middle">{t:%b} {t.day}</text>')
+    out.append(f'<text x="{LEFT + pw}" y="{H - 8}" text-anchor="end">time (UTC)</text>')
+    # the most there could be: every file in the folder has known links
+    out.append(f'<line class="share max" x1="{LEFT}" x2="{LEFT + pw}" y1="{TOP}" y2="{TOP}"/>')
+    out.append(f'<text class="share" x="{LEFT + 8}" y="{TOP - 8}">theoretical maximum: every file</text>')
+    for cls, points, top in (("links", links, top_links), ("share", share, 100)):
+        if not points:
+            continue
+        d = " ".join(f"{'M' if i == 0 else 'L'}{x(t):.1f},{y(v, top):.1f}" for i, (t, v) in enumerate(points))
+        out.append(f'<path class="{cls} line" d="{d}"/>')
+        for t, v in points:
+            out.append(f'<circle class="{cls}" cx="{x(t):.1f}" cy="{y(v, top):.1f}" r="4"/>')
+    legend = (("links", "links one node holds"), ("share", "% of the folder's files with known links"))
+    lx = LEFT
+    for cls, label in legend:
+        out.append(f'<line class="{cls} line" x1="{lx}" x2="{lx + 24}" y1="46" y2="46"/>')
+        out.append(f'<text class="{cls}" x="{lx + 30}" y="50">{esc(label)}</text>')
+        lx += 320
+    out.append("</svg>")
+    return "\n".join(out) + "\n"
 
 
 def draw(rows):
-    links, share, times = [], [], []
+    links, share = [], []
     for r in rows:
         t = datetime.datetime.fromisoformat(r["time"])
         if r.get("links"):
             links.append((t, int(r["links"])))
-            times.append(t)
         if r.get("found") and r.get("files") and int(r["files"]):
             share.append((t, round(100 * int(r["found"]) / int(r["files"]), 1)))
-            times.append(t)
-    # Both graphs share one time axis, every moment either was measured at, so the same
-    # spot on each is the same moment; a count stays as it was until it's measured again.
-    moments = thin(sorted(set(times)))
-    block = (
-        f"{START}\n"
-        + chart("Links one node holds", "links", moments, links)
-        + "\n"
-        + chart("Files with known links, in one example Downloads folder", "% of files", moments, share, top=100)
-        + f"{END}"
-    )
+    picture = svg(links, share)
+    if picture is None:
+        block = f"{START}\n_No measurements yet._\n{END}"
+    else:
+        with open(SVG, "w", encoding="utf-8") as f:
+            f.write(picture)
+        block = (
+            f"{START}\n"
+            "![Links one node holds (left axis), and the share of one example Downloads folder's "
+            "files with known links (right axis), over time](docs/progress.svg)\n"
+            f"{END}"
+        )
     with open(README, encoding="utf-8") as f:
         text = f.read()
     if START not in text or END not in text:
