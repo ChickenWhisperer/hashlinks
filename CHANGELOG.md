@@ -41,6 +41,8 @@
   Brave is only asked once the free searches found nothing, every related
   result is read, results are kept for 30 days so a name isn't searched
   twice, and the end of the run says how many searches the key has left.
+  The key file can be the JSON Brave's dashboard gives; its expiry date is
+  shown before any search, and an expired key stops the run early.
 - Name search plugins that cost something can set `last_resort` (asked only
   when the free ones found nothing) and `pages` (how many result pages to
   read). Name search plugins' summaries are printed at the end of the run.

@@ -313,8 +313,10 @@ uses Brave's, with a key from your own Brave Search API account:
     export HASHLINKS_BRAVE_KEY_FILE=~/.config/hashlinks/brave-key  # a file holding only the key
     hashlinks lookup ~/Downloads --by-name --use brave-api --use searxng --use archive-search
 
-`HASHLINKS_BRAVE_KEY` works too, though a key typed in a shell can end up in
-its history. The key goes only to Brave's API, with each search, and is never
+The file can hold just the key, or the whole JSON that Brave's dashboard
+shows for it; then the warning before any search says when the key expires,
+and an expired key is caught before anything is sent. `HASHLINKS_BRAVE_KEY`
+works too, though a key typed in a shell can end up in its history. The key goes only to Brave's API, with each search, and is never
 printed, stored or shared with nodes.
 
 Brave's API gives a set number of searches a month, so hashlinks makes each

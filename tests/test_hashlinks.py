@@ -2886,3 +2886,29 @@ def test_find_by_name_asks_a_paid_search_only_when_the_free_ones_found_nothing(h
     run(go())
     # first-tool.bin was found free, so the paid search was never asked for it
     assert calls == [("free", "first-tool.bin"), ("free", "second-tool.bin"), ("paid", "second-tool.bin")]
+
+
+def test_brave_key_file_can_be_the_json_brave_gives(home, tmp_path, monkeypatch):
+    monkeypatch.delenv("HASHLINKS_BRAVE_KEY", raising=False)
+    f = tmp_path / "brave-key.json"
+    monkeypatch.setenv("HASHLINKS_BRAVE_KEY_FILE", str(f))
+    info = {
+        "name": "mainKey",
+        "key": "the-real-key",
+        "key_id": "skey_x",
+        "header": "X-Subscription-Token",
+        "expires_at": "2999-01-14T03:13:48.145478Z",
+        "base_url": "https://api.search.brave.com/res/v1",
+    }
+    f.write_text(json.dumps(info, indent=2))
+    b = names.BraveAPI()
+    assert b._key == "the-real-key" and str(b.expires.date()) == "2999-01-14"
+    assert b.recipients()[0].endswith("with your key, which expires on 2999-01-14")
+    f.write_text("  plain-key\n")
+    assert names.BraveAPI()._key == "plain-key"
+    f.write_text(json.dumps(dict(info, expires_at="2020-01-01T00:00:00Z")))
+    with pytest.raises(RuntimeError, match="expired on 2020-01-01"):
+        names.BraveAPI()
+    f.write_text(json.dumps({"name": "no key here"}))
+    with pytest.raises(RuntimeError, match='no "key"'):
+        names.BraveAPI()

@@ -4,6 +4,7 @@ These send file names to outside services, so they're off unless named with --us
 `lookup --by-name` lists every name and asks before it sends any."""
 
 import atexit
+import datetime
 import json
 import os
 import re
@@ -338,13 +339,32 @@ def brave_base():
 
 
 def brave_key():
-    """The Brave Search API key, from HASHLINKS_BRAVE_KEY or the file HASHLINKS_BRAVE_KEY_FILE names."""
+    """The Brave Search API key and when it expires (or None), from HASHLINKS_BRAVE_KEY or the file
+    HASHLINKS_BRAVE_KEY_FILE names. The file can hold just the key, or the JSON Brave's dashboard
+    gives for it, with its "key" and "expires_at"."""
     key = os.environ.get("HASHLINKS_BRAVE_KEY") or ""
     where = os.environ.get("HASHLINKS_BRAVE_KEY_FILE")
+    expires = None
     if not key and where:
         with open(os.path.expanduser(where)) as f:
             key = f.read()
-    return key.strip()
+        if key.lstrip().startswith("{"):
+            try:
+                info = json.loads(key)
+            except ValueError:
+                raise RuntimeError(
+                    "the key file in HASHLINKS_BRAVE_KEY_FILE looks like JSON but can't be read"
+                ) from None
+            key = info.get("key") if isinstance(info, dict) and isinstance(info.get("key"), str) else ""
+            if not key:
+                raise RuntimeError('the JSON in HASHLINKS_BRAVE_KEY_FILE has no "key" in it')
+            when = info.get("expires_at")
+            if isinstance(when, str):
+                try:
+                    expires = datetime.datetime.fromisoformat(when.replace("Z", "+00:00"))
+                except ValueError:
+                    expires = None
+    return key.strip(), expires
 
 
 BRAVE_KEEP = 30 * 86400  # how long a Brave search's results are kept, so a name isn't searched again
@@ -361,11 +381,13 @@ class BraveAPI(NamePlugin):
 
     def __init__(self):
         try:
-            self._key = brave_key()
+            self._key, self.expires = brave_key()
         except OSError as e:
             raise RuntimeError(f"couldn't read the key file in HASHLINKS_BRAVE_KEY_FILE ({e.strerror})") from None
         if not self._key:
             raise RuntimeError("set HASHLINKS_BRAVE_KEY, or HASHLINKS_BRAVE_KEY_FILE, to your Brave Search API key")
+        if self.expires and self.expires.tzinfo and self.expires <= datetime.datetime.now(datetime.timezone.utc):
+            raise RuntimeError(f"your Brave key expired on {self.expires.date()}; make a new one in Brave's dashboard")
         self.asked = self.reused = 0
         self.stopped = None
         self.said = None
@@ -380,7 +402,8 @@ class BraveAPI(NamePlugin):
         return [] if self.stopped else ["brave-api"]
 
     def recipients(self):
-        return [f"Brave's search API ({brave_base()}), with your key"]
+        until = f", which expires on {self.expires.date()}" if self.expires else ""
+        return [f"Brave's search API ({brave_base()}), with your key{until}"]
 
     def note(self, site):
         said, self.said = self.said, None
@@ -433,6 +456,8 @@ class BraveAPI(NamePlugin):
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
                 self.stopped = f"Brave turned the key down (HTTP {e.code})"
+                if self.expires:
+                    self.stopped += f"; the key file says it expires on {self.expires.date()}"
             elif e.code == 429:
                 self.said = "Brave says the key has used up its searches for now (HTTP 429)"
                 return []
