@@ -530,7 +530,62 @@ def archive_query(name):
     kept when the SHA-1 the Archive publishes for it matches yours."""
     exact = '"' + name.replace('"', "") + '"'
     words = name_words(name)
-    return f"{exact} OR ({' AND '.join(words)})" if words else exact
+    return (f"{exact} OR ({' AND '.join(words)})" if words else exact) + numbered_items(name)
+
+
+def item_files(base, ident, name, hashes):
+    """Addresses of the files in an Archive item whose SHA-1 is the file's (or, with no SHA-1 to go
+    by, that have its name); None if the item's file list couldn't be read."""
+    want = (hashes.get("sha1") or "").lower()
+    try:
+        files = get_json(f"{base}/metadata/{urllib.parse.quote(ident)}/files", timeout=30)
+    except Exception:
+        return None
+    out = []
+    for f in (files.get("result") or []) if isinstance(files, dict) else []:
+        fname, sha1 = f.get("name"), (f.get("sha1") or "").lower()
+        if not isinstance(fname, str) or not is_hex(sha1, 40):
+            continue
+        if sha1 == want or (not want and os.path.basename(fname).lower() == name.lower()):
+            out.append(f"{base}/download/{urllib.parse.quote(ident)}/{urllib.parse.quote(fname)}")
+    return out
+
+
+ITEM_PAGE = re.compile(r"^/(?:details|download)/([A-Za-z0-9._-]{1,100})(?:/|$)")
+
+
+def archive_items_in(urls, most=5):
+    """Archive items that search results point to (archive.org/details/ITEM or /download/ITEM)."""
+    out = []
+    for u in urls:
+        p = urllib.parse.urlsplit(u)
+        if (p.hostname or "").lower() not in ("archive.org", "www.archive.org"):
+            continue
+        m = ITEM_PAGE.match(p.path)
+        if m and m.group(1) not in out:
+            out.append(m.group(1))
+    return out[:most]
+
+
+def items_holding(urls, name, hashes):
+    """Files with the file's SHA-1 in the Archive items that search results point to. A result page
+    like archive.org/details/manuallib-id-2716598 doesn't link to its files by name, so its file list
+    is read instead."""
+    out = []
+    for ident in archive_items_in(urls):
+        for u in item_files("https://archive.org", ident, name, hashes) or []:
+            if u not in out:
+                out.append(u)
+    return out
+
+
+def numbered_items(name):
+    """The Archive keeps many manuals in items named after another site's number, like
+    manuallib-id-2716598 holding 2716598.pdf; a name that's only a number is looked for there too."""
+    stem = os.path.splitext(name)[0]
+    if not stem.isdigit() or not 4 <= len(stem) <= 12:
+        return ""
+    return " OR identifier:(" + " OR ".join(f"{site}-id-{stem}" for site in ("manuallib", "manualzilla")) + ")"
 
 
 class ArchiveSearch(NamePlugin):
@@ -606,24 +661,17 @@ class ArchiveSearch(NamePlugin):
         if not docs:
             self.said = "the Archive has no items whose title or description mentions this name or its words"
             return []
-        want = (hashes.get("sha1") or "").lower()
         out, looked, unread = [], 0, 0
         for doc in docs:
             ident = doc.get("identifier") if isinstance(doc, dict) else None
             if not isinstance(ident, str) or "/" in ident or not ident:
                 continue
             looked += 1
-            try:
-                files = get_json(f"{base}/metadata/{urllib.parse.quote(ident)}/files", timeout=30)
-            except Exception:
+            got = item_files(base, ident, name, hashes)
+            if got is None:
                 unread += 1
-                continue
-            for f in (files.get("result") or []) if isinstance(files, dict) else []:
-                fname, sha1 = f.get("name"), (f.get("sha1") or "").lower()
-                if not isinstance(fname, str) or not is_hex(sha1, 40):
-                    continue
-                if sha1 == want or (not want and os.path.basename(fname).lower() == name.lower()):
-                    out.append(f"{base}/download/{urllib.parse.quote(ident)}/{urllib.parse.quote(fname)}")
+            else:
+                out += got
         if not out:
             self.said = f"looked in {looked} item(s) the search found, and none holds your file"
             if unread:

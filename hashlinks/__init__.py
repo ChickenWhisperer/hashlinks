@@ -586,9 +586,11 @@ def check_member(url, member, want, want_size, max_bytes, timeout, sink):
     return CheckResult(True, "matches", nbytes=got, stamps=stamps)
 
 
-async def index_archive(node, path, links, inside=None):
+async def index_archive(node, path, links, inside=None, db=None, archive_hash=None):
     """Share where each file inside a found archive can be had: inside that archive.
-    Hashes the files in your own copy; nothing is downloaded. Returns how many were shared."""
+    Hashes the files in your own copy; nothing is downloaded. Returns how many were shared.
+    With db, an archive whose files were shared at the same addresses lately isn't shared again,
+    since a big one (thousands of files) takes a while."""
     if not path or not is_packed(path):
         return 0
     outer = [
@@ -603,6 +605,17 @@ async def index_archive(node, path, links, inside=None):
         members = await loop.run_in_executor(None, hash_members, path)
     except Exception as e:
         print(f"  couldn't read the files inside it ({e})")
+        return 0
+    urls = [lk["url"] for lk in outer]
+    before = db.archive_shared(archive_hash, urls) if db and archive_hash else None
+    if before and time.time() - before[0] < IMPORTED_REFRESH:
+        if inside is not None:
+            for name, (hashes, size) in members.items():
+                inside.setdefault(hashes["sha256"], []).extend(
+                    {"url": member_url(u, name), "checked": None, "size": size, "via": "inside"} for u in urls
+                )
+        day = time.strftime("%Y-%m-%d", time.localtime(before[0]))
+        print(f"  the {before[1]} file(s) inside it were shared on {day}")
         return 0
     shared = 0
     for name, (hashes, size) in members.items():
@@ -619,6 +632,8 @@ async def index_archive(node, path, links, inside=None):
             pass
     if shared:
         print(f"  shared where to find the {shared} file(s) inside it")
+        if db and archive_hash:
+            db.set_archive_shared(archive_hash, urls, time.time(), shared)
     return shared
 
 
@@ -972,7 +987,19 @@ class LocalDB:
                 hash TEXT, url TEXT, etag TEXT, modified TEXT, PRIMARY KEY (hash, url));
             CREATE TABLE IF NOT EXISTS peers (
                 host TEXT, port INTEGER, last_ok REAL, PRIMARY KEY (host, port));
+            CREATE TABLE IF NOT EXISTS archives (
+                hash TEXT, urls TEXT, shared_at REAL, files INTEGER, PRIMARY KEY (hash, urls));
         """)
+
+    def archive_shared(self, h, urls):
+        """(when, how many files) the files inside this archive were last shared at these addresses."""
+        return self.db.execute(
+            "SELECT shared_at, files FROM archives WHERE hash = ? AND urls = ?", (h, "\n".join(sorted(urls)))
+        ).fetchone()
+
+    def set_archive_shared(self, h, urls, when, files):
+        self.db.execute("INSERT OR REPLACE INTO archives VALUES (?,?,?,?)", (h, "\n".join(sorted(urls)), when, files))
+        self.db.commit()
 
     # hash is stored as "kind:hex"
     def add_mine(self, h, url, size, checked_at, status):
@@ -2278,7 +2305,7 @@ async def cmd_lookup(args):
         if from_plugins and not args.no_share:
             shared += await share_plugin_finds(node, hashes, size, from_plugins)
         if links and not args.no_share:
-            await index_archive(node, path, links, inside)
+            await index_archive(node, path, links, inside, db=db, archive_hash=hashes.get("sha256"))
         if not links:
             print("  no known links")
             continue
@@ -2619,10 +2646,11 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
         return {}
     to_send, skipped, todo, own = [], [], [], []
     search_all = getattr(args, "search_all", False)
+    include = {n.lower() for n in (getattr(args, "include", None) or [])}
     for path, hashes, size in files:
         name = os.path.basename(path)
-        why = name_problem(name)
-        mine = None if why or search_all else own_work(path)
+        why = None if name.lower() in include else name_problem(name)
+        mine = None if why or search_all or name.lower() in include else own_work(path)
         if why:
             skipped.append((name, why))
         elif mine:
@@ -2689,9 +2717,13 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
                     # the plugin already matched these to the file by hash, whatever they're called there
                     cands = list(dict.fromkeys(results))
                 else:
+                    from hashlinks.plugins.names import items_holding
+
+                    held = await loop.run_in_executor(None, items_holding, results, name, hashes)
                     cands = await loop.run_in_executor(
                         None, name_candidates, results, name, links_on_page, pages, getattr(p, "pages", None)
                     )
+                    cands = held + [u for u in cands if u not in held]
             except Exception as e:  # one bad page shouldn't end the whole search
                 print(f"  couldn't read the result pages from {site}: {e}")
                 cands = [u for u in results if same_name(u, name)]
@@ -2745,7 +2777,7 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
                 await node.announce("sha256:" + hashes["sha256"], links)
                 for u in good:
                     print(f"  found {u}")
-                await index_archive(node, path, links, inside)
+                await index_archive(node, path, links, inside, db=db, archive_hash=hashes["sha256"])
                 break
     for path, hashes, _ in todo:
         twin = next((q for q in found if q != path and sha.get(q) == hashes["sha256"]), None)
@@ -3691,6 +3723,13 @@ def main(argv=None):
         "(sends the names, after asking you)",
     )
     p.add_argument(
+        "--include",
+        action="append",
+        metavar="NAME",
+        help="with --by-name, search for this file name even if it would be left out (a long number, "
+        "looks personal, too plain, or looks like your own work); give it once for each name",
+    )
+    p.add_argument(
         "--search-all",
         action="store_true",
         help="with --by-name, also search for files that look like your own work (sliced print jobs, "
@@ -3788,7 +3827,15 @@ def main(argv=None):
     try:
         asyncio.run(fn(args))
     except KeyboardInterrupt:
-        pass
+        # Pages still being read in other threads would hold up the exit (and a second Ctrl-C would
+        # print a traceback), so tidy up (a SearXNG started for the run is stopped) and leave now.
+        # What was already found is saved as it's found.
+        print("\nStopped.", flush=True)
+        import atexit
+
+        atexit._run_exitfuncs()
+        sys.stderr.flush()
+        os._exit(130)
 
 
 if __name__ == "__main__":

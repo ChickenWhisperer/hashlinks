@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `--include NAME` searches for a name `--by-name` would leave out (a long
+  number, a personal-looking name, or one that looks like your own work).
+- When a web search finds an Internet Archive item page (archive.org/details/
+  or /download/), the item's file list is compared with your file by SHA-1,
+  so a manual stored as `2716598.pdf` is found from a page that names it by
+  title. A name that's only a number is also looked for in the Archive's
+  manual collections (manuallib, manualzilla).
+- A big archive whose files were shared at the same address in the last 15
+  days isn't shared again on every lookup (KiCad-Spice-Library's 2,083 files
+  took minutes).
+- Settings files with lines like `M27=...` are no longer taken for G-code.
+- Ctrl-C stops a lookup at once, without a traceback.
+
 - `archive-search`: a file the Archive holds under another name (a match by
   SHA-1, like `Tool v2.zip` for your `Tool (1).zip`) was taken for a web
   page and lost before it was checked. It's now checked and shared.

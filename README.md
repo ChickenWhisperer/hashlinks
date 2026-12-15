@@ -280,6 +280,7 @@ numbers or codes in them, or words like "secret" or "invoice") and names too
 plain to search for are left out, and the list says which. The search sites
 see the names and your computer's address, so it refuses to run with
 `--tor` rather than look private when it isn't. Nodes never see names.
+To search for a name that was left out, give it with `--include NAME`.
 
 Files that look like your own work aren't searched for either, because a
 copy of them is almost never on the web and searching their names only
