@@ -4,6 +4,7 @@ import importlib.util
 import base64
 import hashlib
 import http.server
+import io
 import json
 import os
 import shutil
@@ -990,6 +991,11 @@ def test_builtin_plugins_load():
         "pypi": "import",
         "torrents": "import",
         "github": "import",
+        "winget": "import",
+        "scoop": "import",
+        "homebrew-cask": "import",
+        "fdroid": "import",
+        "arduino": "import",
     }
     scans = [p.name for p in hl.chosen_plugins(plugins, "scan")]
     assert scans == ["system-tags", "firefox", "chromium", "git"]
@@ -3071,3 +3077,114 @@ def test_code_host_file_pages_become_download_addresses():
     )
     got = hl.name_candidates(["https://github.com/a/b/blob/v1/dir/Tool.zip"], "Tool.zip", read_page=lambda u, n: [])
     assert got == ["https://raw.githubusercontent.com/a/b/v1/dir/Tool.zip"]
+
+
+def test_app_catalogues_give_installers_with_their_hashes():
+    from hashlinks.plugins import apps
+
+    a, b, c = "a" * 64, "b" * 64, "c" * 64
+    manifest = f"""# yaml
+PackageIdentifier: Foo.Bar
+InstallerType: exe
+InstallerUrl: https://example.com/top.exe
+InstallerSha256: {a.upper()}
+Installers:
+- Architecture: x64
+  InstallerUrl: 'https://example.com/x64.exe'
+  InstallerSha256: {b}
+- Architecture: x86
+ManifestType: installer
+"""
+    assert list(apps.winget_installers(manifest)) == [
+        ("https://example.com/x64.exe", b),
+        ("https://example.com/top.exe", a.upper()),
+    ]
+
+    def files(repo, wanted):
+        rows = [
+            ("manifests/f/Foo/Bar/1.9/Foo.Bar.installer.yaml", manifest),
+            (
+                "manifests/f/Foo/Bar/1.10/Foo.Bar.installer.yaml",
+                f"InstallerUrl: https://example.com/new.exe\nInstallerSha256: {c}\n",
+            ),
+            ("manifests/f/Foo/Bar/1.10/Foo.Bar.yaml", "x"),
+        ]
+        return [(p, d.encode()) for p, d in rows if wanted(p)]
+
+    got = list(apps.winget_records(10, files=files))
+    assert got == [("sha256:" + c, {"url": "https://example.com/new.exe", "size": None, "via": "winget"})]
+
+    scoop = {
+        "version": "1",
+        "url": "https://example.com/app.zip#/app.7z",
+        "hash": a,
+        "architecture": {
+            "64bit": {"url": "https://example.com/64.zip", "hash": "sha256:" + b},
+            "32bit": {"url": "https://example.com/32.zip", "hash": "md5:" + "d" * 32},
+        },
+    }
+    got = list(
+        apps.scoop_records(
+            "ScoopInstaller/Main",
+            10,
+            files=lambda r, w: [("bucket/app.json", json.dumps(scoop).encode())] if w("bucket/app.json") else [],
+        )
+    )
+    assert [(h, lk["url"]) for h, lk in got] == [
+        ("sha256:" + a, "https://example.com/app.zip"),
+        ("sha256:" + b, "https://example.com/64.zip"),
+    ]
+
+    casks = [
+        {
+            "url": "https://example.com/a.dmg",
+            "sha256": a,
+            "variations": {"sonoma": {"url": "https://example.com/b.dmg", "sha256": b}},
+        },
+        {"url": "https://example.com/c.dmg", "sha256": "no_check"},
+    ]
+    got = list(apps.cask_records(10, fetch=lambda u: casks))
+    assert [lk["url"] for _h, lk in got] == ["https://example.com/a.dmg", "https://example.com/b.dmg"]
+
+    index = {
+        "packages": {
+            "org.x": {
+                "versions": {
+                    a: {"file": {"name": "/org.x_2.apk", "sha256": a, "size": 5}},
+                    b: {"file": {"name": "/../x.apk", "sha256": b}},
+                }
+            }
+        }
+    }
+    got = list(apps.fdroid_records("https://f-droid.org/repo/", 10, fetch=lambda u: index))
+    assert got == [("sha256:" + a, {"url": "https://f-droid.org/repo/org.x_2.apk", "size": 5, "via": "fdroid"})]
+
+    ard = {
+        "packages": [
+            {
+                "platforms": [{"url": "https://example.com/core.tar.bz2", "checksum": "SHA-256:" + a, "size": "12"}],
+                "tools": [{"systems": [{"url": "https://example.com/t.zip", "checksum": "MD5:x"}]}],
+            }
+        ]
+    }
+    got = list(apps.arduino_records("https://example.com/package_index.json", 10, fetch=lambda u: ard))
+    assert got == [("sha256:" + a, {"url": "https://example.com/core.tar.bz2", "size": 12, "via": "arduino"})]
+    assert len(list(apps.cask_records(1, fetch=lambda u: casks))) == 1
+
+
+def test_github_files_reads_a_project_tarball_as_it_arrives():
+    import tarfile
+
+    from hashlinks.plugins import apps
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in [("Main-abc/bucket/app.json", b"{}"), ("Main-abc/README.md", b"hi")]:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    buf.seek(0)
+    got = list(apps.github_files("ScoopInstaller/Main", lambda p: p.endswith(".json"), opener=lambda u: buf))
+    assert got == [("bucket/app.json", b"{}")]
+    with pytest.raises(ValueError):
+        list(apps.github_files("not a repo", lambda p: True, opener=lambda u: buf))

@@ -20,6 +20,12 @@ https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/15.1/CHECKSUM.SHA25
 https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/14.4/CHECKSUM.SHA256-FreeBSD-14.4-RELEASE-amd64
 https://nodejs.org/dist/v26.15.0/SHASUMS256.txt
 https://nodejs.org/dist/v24.24.0/SHASUMS256.txt
+https://cdimage.kali.org/current/SHA256SUMS
+https://enterprise.proxmox.com/iso/SHA256SUMS
+https://downloads.openwrt.org/releases/24.10.2/targets/ramips/mt7621/sha256sums
+https://downloads.openwrt.org/releases/24.10.2/targets/mediatek/filogic/sha256sums
+https://downloads.openwrt.org/releases/24.10.2/targets/ath79/generic/sha256sums
+https://downloads.openwrt.org/releases/24.10.2/targets/bcm27xx/bcm2711/sha256sums
 
 # Debian and Ubuntu packages (the .deb files in /var/cache/apt/archives)
 packages https://deb.debian.org/debian/dists/trixie/main/binary-amd64/Packages.xz
@@ -37,6 +43,28 @@ packages https://archive.ubuntu.com/ubuntu/dists/noble-updates/main/binary-amd64
 packages https://archive.ubuntu.com/ubuntu/dists/noble-updates/universe/binary-amd64/Packages.xz
 packages https://archive.ubuntu.com/ubuntu/dists/noble-security/main/binary-amd64/Packages.xz
 packages https://archive.ubuntu.com/ubuntu/dists/noble-security/universe/binary-amd64/Packages.xz
+packages https://archive.ubuntu.com/ubuntu/dists/jammy/main/binary-amd64/Packages.xz
+packages https://archive.ubuntu.com/ubuntu/dists/jammy/universe/binary-amd64/Packages.xz
+packages https://deb.debian.org/debian/dists/trixie/non-free-firmware/binary-amd64/Packages.xz
+packages https://deb.debian.org/debian/dists/bookworm/main/binary-amd64/Packages.xz
+packages https://deb.debian.org/debian/dists/trixie/main/binary-arm64/Packages.xz
+packages https://archive.raspberrypi.com/debian/dists/trixie/main/binary-arm64/Packages.xz
+
+# Apps from outside repositories that people add to apt
+packages https://dl.google.com/linux/chrome/deb/dists/stable/main/binary-amd64/Packages
+packages https://packages.microsoft.com/repos/code/dists/stable/main/binary-amd64/Packages
+packages https://download.docker.com/linux/ubuntu/dists/noble/stable/binary-amd64/Packages
+
+# App catalogues: Windows (winget, Scoop), macOS (Homebrew), Android
+# (F-Droid, IzzyOnDroid) and Arduino boards. Each line is one download of
+# the catalogue; winget's is the biggest, a few hundred MB.
+winget all
+scoop ScoopInstaller/Main
+scoop ScoopInstaller/Extras
+homebrew-cask all
+fdroid https://f-droid.org/repo
+fdroid https://apt.izzysoft.de/fdroid/repo
+arduino https://downloads.arduino.cc/packages/package_index.json
 
 # Apps, tools and firmware from GitHub releases (100 newest releases each;
 # one GitHub request per line, and GitHub allows 60 an hour without a token)
@@ -69,4 +97,4 @@ github gohugoio/hugo
 github docker/compose
 
 # Python packages (the files in pip's cache), newest release of the most downloaded
-pypi top:2000
+pypi top:5000

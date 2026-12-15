@@ -65,9 +65,10 @@ joins through it. A small rented server keeps your home address out of it.
        systemctl --user enable --now hashlinks-seed.timer
 
    The seed timer imports the sources in `contrib/seeds.txt` (checksum
-   lists, Debian and Ubuntu package indexes and popular PyPI packages,
-   about 250,000 files) ten minutes after boot and every two weeks after
-   that; the node then announces them again every day. Each node takes
+   lists, Debian, Ubuntu and other apt indexes, Windows, macOS, Android
+   and Arduino app catalogues and popular PyPI packages, well over 500,000
+   files) ten minutes after boot and every two weeks after that; the node
+   announces them again only if a run hasn't for 15 days. Each node takes
    1,000 links a minute from one computer, so a full run takes a few
    hours. Records are kept on disk (about 400 bytes each), not in memory,
    so a node with 1 GB of memory can hold millions. The service

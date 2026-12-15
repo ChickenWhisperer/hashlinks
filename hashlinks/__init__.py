@@ -823,6 +823,7 @@ BUILTIN_PLUGINS = [
     "pypi",
     "torrents",
     "github",
+    "apps",
 ]
 ENTRY_POINT_GROUP = "hashlinks.plugins"
 

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- New import plugins for app catalogues that publish each installer's
+  SHA-256: `winget` (Windows; newest version of each app), `scoop` (a Scoop
+  bucket), `homebrew-cask` (macOS), `fdroid` (an F-Droid repository) and
+  `arduino` (an Arduino board or library index). `contrib/seeds.txt` adds
+  them, plus Kali, Proxmox and more OpenWrt checksum lists, more Debian and
+  Ubuntu indexes, Chrome, VS Code and Docker's apt repositories, and the
+  5,000 most downloaded PyPI packages instead of 2,000.
+
 - Nodes keep what they hold in an SQLite file (`held.sqlite`) instead of in
   memory, so a 1 GB server can hold millions of records instead of running
   out of memory near half a million; a node now accepts up to 20 million

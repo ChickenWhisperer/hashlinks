@@ -418,6 +418,12 @@ downloading them. Each source is an import plugin:
   so `lookup --torrents` can find them from a copy of the file. `checksums`
   also does this for a disk image that has a `NAME.torrent` beside it, and
   adds its magnet link.
+- `winget all`, `scoop BUCKET`, `homebrew-cask all`, `fdroid ADDRESS` and
+  `arduino ADDRESS`: app catalogues that publish each installer's SHA-256:
+  winget (newest version of each Windows app), a Scoop bucket like
+  `ScoopInstaller/Main`, Homebrew's macOS casks, an F-Droid repository
+  like `https://f-droid.org/repo`, and an Arduino board or library index.
+  These are the installers people keep in their Downloads folders.
 
 `contrib/seeds.txt` lists sources to start with, and `contrib/seed.sh`
 imports them all.
