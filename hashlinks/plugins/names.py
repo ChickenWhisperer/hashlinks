@@ -358,12 +358,20 @@ def brave_base():
     return os.environ.get("HASHLINKS_BRAVE_BASE", "https://api.search.brave.com").rstrip("/")
 
 
+def brave_key_default():
+    """Where the key file is looked for when neither HASHLINKS_BRAVE_KEY nor HASHLINKS_BRAVE_KEY_FILE is set."""
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(config, "hashlinks", "brave-key.json")
+
+
 def brave_key():
     """The Brave Search API key and when it expires (or None), from HASHLINKS_BRAVE_KEY or the file
     HASHLINKS_BRAVE_KEY_FILE names. The file can hold just the key, or the JSON Brave's dashboard
     gives for it, with its "key" and "expires_at"."""
     key = os.environ.get("HASHLINKS_BRAVE_KEY") or ""
     where = os.environ.get("HASHLINKS_BRAVE_KEY_FILE")
+    if not key and not where and os.path.isfile(brave_key_default()):
+        where = brave_key_default()  # so the key needn't be set again in every new terminal
     expires = None
     if not key and where:
         with open(os.path.expanduser(where)) as f:
@@ -372,12 +380,10 @@ def brave_key():
             try:
                 info = json.loads(key)
             except ValueError:
-                raise RuntimeError(
-                    "the key file in HASHLINKS_BRAVE_KEY_FILE looks like JSON but can't be read"
-                ) from None
+                raise RuntimeError(f"the key file {where} looks like JSON but can't be read") from None
             key = info.get("key") if isinstance(info, dict) and isinstance(info.get("key"), str) else ""
             if not key:
-                raise RuntimeError('the JSON in HASHLINKS_BRAVE_KEY_FILE has no "key" in it')
+                raise RuntimeError(f'the JSON in {where} has no "key" in it')
             when = info.get("expires_at")
             if isinstance(when, str):
                 try:
@@ -396,16 +402,20 @@ class BraveAPI(NamePlugin):
     pages = 20  # every result that mentions the file is read, to get the most from each search
     description = (
         "searches for file names with Brave's search API, which is made for programs "
-        "(set HASHLINKS_BRAVE_KEY, or HASHLINKS_BRAVE_KEY_FILE, to your key; it goes only to Brave)"
+        "(your key goes in ~/.config/hashlinks/brave-key.json, or HASHLINKS_BRAVE_KEY "
+        "or HASHLINKS_BRAVE_KEY_FILE; it goes only to Brave)"
     )
 
     def __init__(self):
         try:
             self._key, self.expires = brave_key()
         except OSError as e:
-            raise RuntimeError(f"couldn't read the key file in HASHLINKS_BRAVE_KEY_FILE ({e.strerror})") from None
+            raise RuntimeError(f"couldn't read the Brave key file ({e.strerror})") from None
         if not self._key:
-            raise RuntimeError("set HASHLINKS_BRAVE_KEY, or HASHLINKS_BRAVE_KEY_FILE, to your Brave Search API key")
+            raise RuntimeError(
+                f"put your Brave Search API key in {brave_key_default()}, "
+                "or set HASHLINKS_BRAVE_KEY or HASHLINKS_BRAVE_KEY_FILE"
+            )
         if self.expires and self.expires.tzinfo and self.expires <= datetime.datetime.now(datetime.timezone.utc):
             raise RuntimeError(f"your Brave key expired on {self.expires.date()}; make a new one in Brave's dashboard")
         self.asked = self.reused = 0
@@ -534,10 +544,23 @@ def ia_base():
     return os.environ.get("HASHLINKS_IA_BASE", "https://archive.org").rstrip("/")
 
 
+ARCHIVE_ROWS = 10  # items whose file lists are read for each name
+
+
+def archive_query(name):
+    """The Archive's search reads item titles and descriptions, not the names of the files in an
+    item, so the exact name rarely matches. Items that mention all of the name's telling words
+    (DS1000E for "DS1000E(D) Firmware.zip") are asked for too. Loose is safe here: a file is only
+    kept when the SHA-1 the Archive publishes for it matches yours."""
+    exact = '"' + name.replace('"', "") + '"'
+    words = name_words(name)
+    return f"{exact} OR ({' AND '.join(words)})" if words else exact
+
+
 class ArchiveSearch(NamePlugin):
     name = "archive-search"
     description = (
-        "searches the Internet Archive for file names, then keeps only files whose SHA-1, "
+        "searches the Internet Archive for file names and their words, then keeps only files whose SHA-1, "
         "which the Archive publishes, matches yours"
     )
 
@@ -571,8 +594,8 @@ class ArchiveSearch(NamePlugin):
             return []
         self.asked += 1
         base = ia_base()
-        query = f'"{name}"'
-        params = [("q", query), ("fl[]", "identifier"), ("rows", "5"), ("output", "json")]
+        query = archive_query(name)
+        params = [("q", query), ("fl[]", "identifier"), ("rows", str(ARCHIVE_ROWS)), ("output", "json")]
         url = f"{base}/advancedsearch.php?{urllib.parse.urlencode(params)}"
         self.urls = [
             url,
@@ -602,7 +625,7 @@ class ArchiveSearch(NamePlugin):
         response = data["response"]
         docs = response.get("docs") or []
         if not docs:
-            self.said = "the Archive has no items whose title or description mentions this name"
+            self.said = "the Archive has no items whose title or description mentions this name or its words"
             return []
         want = (hashes.get("sha1") or "").lower()
         out, looked, unread = [], 0, 0

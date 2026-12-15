@@ -2406,6 +2406,9 @@ def test_archive_search_says_when_it_finds_nothing_or_is_turned_away(monkeypatch
     assert "no items whose title or description mentions" in ia.note("archive.org")
     urls = ia.query_urls("archive.org")
     assert "advancedsearch.php" in urls[0] and "/search?query=%22Tool.zip%22" in urls[1]
+    assert names.archive_query("DS1000E(D) Firmware.zip") == '"DS1000E(D) Firmware.zip" OR (ds1000e)'
+    assert names.archive_query("Flash-CHIP-master.zip") == '"Flash-CHIP-master.zip" OR (flash AND chip)'
+    assert names.archive_query('my "x".zip') == '"my x.zip"'  # no telling words, and no quotes inside
     answers.append(ValueError("a web page, not JSON"))
     assert ia.search("archive.org", "Tool.zip", 1, {}) == []
     assert "blocking searches from this computer" in ia.note("archive.org") and ia.sites() == []
@@ -2943,3 +2946,14 @@ def test_brave_key_file_can_be_the_json_brave_gives(home, tmp_path, monkeypatch)
     f.write_text(json.dumps({"name": "no key here"}))
     with pytest.raises(RuntimeError, match='no "key"'):
         names.BraveAPI()
+
+
+def test_brave_key_file_is_found_in_the_config_folder_without_settings(home, tmp_path, monkeypatch):
+    monkeypatch.delenv("HASHLINKS_BRAVE_KEY", raising=False)
+    monkeypatch.delenv("HASHLINKS_BRAVE_KEY_FILE", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    with pytest.raises(RuntimeError, match="brave-key.json"):
+        names.BraveAPI()
+    (tmp_path / "config" / "hashlinks").mkdir(parents=True)
+    (tmp_path / "config" / "hashlinks" / "brave-key.json").write_text(json.dumps({"key": "from-config"}))
+    assert names.BraveAPI()._key == "from-config"

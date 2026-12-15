@@ -55,6 +55,12 @@
   the file only in pieces or in a link are found too; results that don't
   mention it are still left unopened. Searches kept from before this change
   are asked again once.
+- `archive-search` also finds items that mention all of the name's telling
+  words, not only the exact name, since the Archive's search doesn't read
+  the names of files inside items. Files are still only kept when their
+  SHA-1 matches.
+- `brave-api` reads the key from `~/.config/hashlinks/brave-key.json`
+  when no setting names one, so a new terminal needs nothing set.
 - `archive-search` says why it found nothing: no items mention the name,
   the items it found don't hold your file, or the Archive turned the search
   away (a block page, HTTP 403, 429 or 503), in which case it's left out

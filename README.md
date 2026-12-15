@@ -310,10 +310,12 @@ searches in a row is left out too.
 Search APIs are made for programs, so they're the cleaner way. `brave-api`
 uses Brave's, with a key from your own Brave Search API account:
 
-    export HASHLINKS_BRAVE_KEY_FILE=~/.config/hashlinks/brave-key  # a file holding only the key
+    mkdir -p ~/.config/hashlinks && chmod 700 ~/.config/hashlinks
+    # save the key as ~/.config/hashlinks/brave-key.json, then:
     hashlinks lookup ~/Downloads --by-name --use brave-api --use searxng --use archive-search
 
-The file can hold just the key, or the whole JSON that Brave's dashboard
+That file is read without any setting, so a new terminal needs nothing set
+(`HASHLINKS_BRAVE_KEY_FILE` names another file). It can hold just the key, or the whole JSON that Brave's dashboard
 shows for it; then the warning before any search says when the key expires,
 and an expired key is caught before anything is sent. `HASHLINKS_BRAVE_KEY`
 works too, though a key typed in a shell can end up in its history. The key goes only to Brave's API, with each search, and is never
@@ -334,7 +336,11 @@ release pages load their file lists afterwards, so those lists are read too,
 and a name like `Flash-CHIP-master.zip` (what GitHub calls the zip it makes
 of a repository) is tried as that repository's zip whenever a result is on
 the repository. Only exact matches are shared, so the next lookup finds them by hash with no name
-search at all. `archive-search` keeps only Internet Archive files whose
+search at all. The Internet Archive's search reads item titles and
+descriptions rather than the names of the files in an item, so
+`archive-search` also asks for items that mention all of the name's telling
+words (DS1000E for `DS1000E(D) Firmware.zip`), and reads the file lists of
+up to ten. It keeps only Internet Archive files whose
 published SHA-1 matches yours, so it rarely downloads a wrong file.
 
 A file that's a copy of one already found under another name (an `.apk`
