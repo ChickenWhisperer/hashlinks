@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Nodes keep what they hold in an SQLite file (`held.sqlite`) instead of in
+  memory, so a 1 GB server can hold millions of records instead of running
+  out of memory near half a million; a node now accepts up to 20 million
+  hashes. On its first start after the update a node moves `held.json` into
+  the database (this takes a minute) and renames it `held.json.imported`.
+  Nothing is lost on a crash, and `hashlinks held` reads the database while
+  the node runs.
+
 - Files inside archives: when `lookup` finds where a `.zip` or `.tar`
   archive can be downloaded, it hashes the files in your copy and shares
   where each can be had, inside that archive. Files you unpacked from it are

@@ -69,7 +69,8 @@ joins through it. A small rented server keeps your home address out of it.
    about 250,000 files) ten minutes after boot and every two weeks after
    that; the node then announces them again every day. Each node takes
    1,000 links a minute from one computer, so a full run takes a few
-   hours, and holding them all uses about 250 MB of memory. The service
+   hours. Records are kept on disk (about 400 bytes each), not in memory,
+   so a node with 1 GB of memory can hold millions. The service
    expects the repository copy at `~/hashlinks`, which step 5 put there.
 
 9. **Share it.** Add `ADDRESS:4747` to `hashlinks/nodes.txt` in a pull
@@ -116,5 +117,7 @@ The same steps work on any Linux server: open TCP 4747 in its firewall,
 install hashlinks, and run `hashlinks node` with the service file in
 `contrib/`. `--check-budget 1G` lets it also confirm links others added,
 downloading up to that much a day, and `contrib/seed.sh` seeds it with
-well-known files (step 8 above). A node keeps what it holds in
-`held.json` in its data folder, so a restart doesn't empty it.
+well-known files (step 8 above). A node keeps what it holds in an SQLite
+file, `held.sqlite`, in its data folder, so a restart doesn't empty it.
+A node updated from a version that kept `held.json` moves it into the
+database when it starts and renames the old file to `held.json.imported`.

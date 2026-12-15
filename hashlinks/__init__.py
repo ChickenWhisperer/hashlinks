@@ -60,11 +60,10 @@ IMPORT_RETRY_WAIT = 10  # seconds  # files in a row that no node took before an 
 REPLICATE_KEY_AFTER = 12 * 3600  # a hash stored or copied more recently than this isn't copied again
 VOLUNTEER_EVERY = 600  # how often a node with a check budget checks one link
 RECHECK_AFTER = 7 * 24 * 3600
-SAVE_EVERY = 600  # how often a serving node writes what it holds to disk
 MAX_LINKS_PER_HASH = 64
 MAX_URL_LEN = 2048
 MAX_MSG = 64 * 1024  # every message is small; nothing large crosses the network
-MAX_KEYS = 500_000
+MAX_KEYS = 20_000_000  # about 6 GB of disk at roughly 300 bytes a record
 STORES_PER_MINUTE = 1000  # per sending address; each store is under 64 KB, so this is still light
 RATE_WINDOW = 60  # seconds the store limit counts over
 STORE_PACE = 180  # stores a minute sent to a node that hasn't said its limit (older nodes took 200)
@@ -1040,11 +1039,119 @@ class Contact:
         return f"Contact({self.id[:8]}, {self.host}:{self.port})"
 
 
-def write_held(path, records):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"version": 1, "records": records}, f, separators=(",", ":"))
-    os.replace(tmp, path)
+class HeldStore:
+    """What a node holds: hash key -> {url: {"seen", "checked", "size", "via"}}, kept in SQLite.
+
+    A serving node keeps it in a file, so it can hold millions of records without holding them in
+    memory, and nothing is lost when it stops. Other nodes keep it in memory. It works like a dict
+    for reading and writing whole records; a record changed in place must be written back.
+    `kinds` and `touched` are views of the hash label and the time each key last arrived or was copied.
+    """
+
+    def __init__(self, path=":memory:"):
+        self.path = path
+        self.con = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        if path != ":memory:":
+            self.con.execute("PRAGMA journal_mode=WAL")
+            self.con.execute("PRAGMA synchronous=NORMAL")
+        self.con.execute(
+            "CREATE TABLE IF NOT EXISTS held (key TEXT PRIMARY KEY, kind TEXT, touched REAL, links TEXT NOT NULL)"
+            " WITHOUT ROWID"
+        )
+        self._n = self.con.execute("SELECT count(*) FROM held").fetchone()[0]
+        self.kinds = _HeldColumn(self, "kind")
+        self.touched = _HeldColumn(self, "touched")
+
+    def close(self):
+        self.con.close()
+
+    def __len__(self):
+        return self._n
+
+    def __contains__(self, key):
+        return self.con.execute("SELECT 1 FROM held WHERE key = ?", (key,)).fetchone() is not None
+
+    def get(self, key, default=None):
+        row = self.con.execute("SELECT links FROM held WHERE key = ?", (key,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def __getitem__(self, key):
+        rec = self.get(key)
+        if rec is None:
+            raise KeyError(key)
+        return rec
+
+    def __setitem__(self, key, rec):
+        links = json.dumps(rec, separators=(",", ":"))
+        if self.con.execute("UPDATE held SET links = ? WHERE key = ?", (links, key)).rowcount == 0:
+            self.con.execute("INSERT INTO held (key, links) VALUES (?, ?)", (key, links))
+            self._n += 1
+
+    def pop(self, key, default=None):
+        rec = self.get(key)
+        if rec is None:
+            return default
+        self.con.execute("DELETE FROM held WHERE key = ?", (key,))
+        self._n -= 1
+        return rec
+
+    def __delitem__(self, key):
+        if self.pop(key) is None:
+            raise KeyError(key)
+
+    def items(self, batch=1000):
+        """Every record, read a batch at a time so the whole table is never in memory."""
+        last = ""
+        while True:
+            rows = self.con.execute(
+                "SELECT key, links FROM held WHERE key > ? ORDER BY key LIMIT ?", (last, batch)
+            ).fetchall()
+            if not rows:
+                return
+            for key, links in rows:
+                yield key, json.loads(links)
+            last = rows[-1][0]
+
+    def keys(self):
+        return (k for k, _ in self.items())
+
+    __iter__ = keys
+
+    def sample(self, n=50):
+        """About n records starting at a random key, for picking one at random."""
+        start = secrets.token_hex(32)
+        rows = self.con.execute("SELECT key, links FROM held WHERE key >= ? LIMIT ?", (start, n)).fetchall()
+        if len(rows) < n:
+            rows += self.con.execute("SELECT key, links FROM held LIMIT ?", (n - len(rows),)).fetchall()
+        return [(k, json.loads(v)) for k, v in rows]
+
+    def __eq__(self, other):
+        return dict(self.items()) == other if isinstance(other, dict) else NotImplemented
+
+
+class _HeldColumn:
+    """One column of a HeldStore, used like a dict keyed by hash key."""
+
+    def __init__(self, held, column):
+        self.held, self.column = held, column
+
+    def get(self, key, default=None):
+        row = self.held.con.execute(f"SELECT {self.column} FROM held WHERE key = ?", (key,)).fetchone()
+        return row[0] if row and row[0] is not None else default
+
+    def __getitem__(self, key):
+        value = self.get(key)
+        if value is None:
+            raise KeyError(key)
+        return value
+
+    def __setitem__(self, key, value):
+        self.held.con.execute(f"UPDATE held SET {self.column} = ? WHERE key = ?", (value, key))
+
+    def pop(self, key, default=None):
+        value = self.get(key, default)
+        self.held.con.execute(f"UPDATE held SET {self.column} = NULL WHERE key = ?", (key,))
+        return value
 
 
 class RoutingTable:
@@ -1143,8 +1250,9 @@ class Node:
         self.allow_private = allow_private
         self.timeout = timeout or (60 if socks else 10)
         self.table = RoutingTable(self.id)
-        self.store = {}  # key -> {url: {"seen", "checked", "size", "via"}}
-        self.kinds = {}  # key -> "sha1:hex" / "sha256:hex"
+        # key -> {url: {"seen", "checked", "size", "via"}}, on disk for a serving node (see HeldStore)
+        self.store = HeldStore(held_path or ":memory:")
+        self.kinds = self.store.kinds  # key -> "sha1:hex" / "sha256:hex"
         self.db = db
         self.ttl = ttl
         self.reachable = True
@@ -1153,7 +1261,7 @@ class Node:
         self.server = None
         self._rate = {}
         self._sent, self._pace_locks, self._limits = {}, {}, {}
-        self._touched = {}  # key -> when it was last stored here or copied to other nodes
+        self._touched = self.store.touched  # key -> when it was last stored here or copied to other nodes
         self._fails = {}  # node id -> requests to it that failed in a row
         self.joined_through = []  # the addresses this node joined through, to join again if it loses touch
         self._tasks = []
@@ -1179,8 +1287,6 @@ class Node:
             asyncio.ensure_future(self._loop(self.replicate, REPLICATE_EVERY)),
             asyncio.ensure_future(self._loop(self.republish_mine, REPUBLISH_EVERY, first=0)),
         ]
-        if self.held_path:
-            self._tasks.append(asyncio.ensure_future(self._loop(self.save_held, SAVE_EVERY)))
         if self.check_budget > 0:
             self._tasks.append(asyncio.ensure_future(self._loop(self.volunteer_check, VOLUNTEER_EVERY)))
 
@@ -1193,22 +1299,11 @@ class Node:
                 print(f"background job failed: {e}", file=sys.stderr)
             await asyncio.sleep(every)
 
-    async def save_held(self):
-        """Write what this node holds to disk, so a restart doesn't lose it."""
-        if not self.held_path:
-            return
-        out = []
-        for key, rec in list(self.store.items()):
-            label = self.kinds.get(key) or "sha256:" + key
-            out.append({"hash": label, "links": [dict(v, url=u) for u, v in rec.items()]})
-        # writing a big file takes seconds; doing it here would leave every request waiting meanwhile,
-        # and senders whose request times out drop this node from their list
-        await asyncio.get_running_loop().run_in_executor(None, write_held, self.held_path, out)
-
-    def load_held(self):
-        """Take back what this node held before it stopped, minus what has expired since."""
+    def load_held(self, path):
+        """Take in what an older version of this node saved as JSON before it stopped, minus what has
+        expired since; the file is renamed afterwards so it's read only once."""
         try:
-            with open(self.held_path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 data = json.load(f)
         except (OSError, ValueError):
             return 0
@@ -1218,19 +1313,16 @@ class Node:
             if parsed:
                 ok, _ = self.accept(dht_key(*parsed), r.get("links"), f"{parsed[0]}:{parsed[1]}")
                 n += bool(ok)
+        os.replace(path, path + ".imported")
         return n
 
     async def stop(self):
         for t in self._tasks:
             t.cancel()
-        if self.held_path:
-            try:
-                await self.save_held()
-            except OSError as e:
-                print(f"couldn't save what this node holds: {e}", file=sys.stderr)
         if self.server:
             self.server.close()
             await self.server.wait_closed()
+        self.store.close()
 
     async def _serve(self, reader, writer):
         try:
@@ -1335,7 +1427,7 @@ class Node:
         if key not in self.store and len(self.store) >= MAX_KEYS:
             return False, "full"
         now = time.time()
-        rec = self.store.setdefault(key, {})
+        rec = self.store.get(key) or {}
         taken = 0
         for link in links:
             if not isinstance(link, dict):
@@ -1362,9 +1454,9 @@ class Node:
                 rec[url] = {"seen": seen, "checked": checked, "size": size, "via": via}
             taken += 1
         if len(rec) > MAX_LINKS_PER_HASH:  # keep the most recently confirmed links
-            keep = sorted(rec.items(), key=lambda kv: kv[1]["seen"], reverse=True)[:MAX_LINKS_PER_HASH]
-            self.store[key] = dict(keep)
-        if self.store.get(key):
+            rec = dict(sorted(rec.items(), key=lambda kv: kv[1]["seen"], reverse=True)[:MAX_LINKS_PER_HASH])
+        if rec:
+            self.store[key] = rec
             self.kinds[key] = f"{parsed[0]}:{parsed[1]}"
             self._touched[key] = now
         else:
@@ -1380,20 +1472,21 @@ class Node:
         rec = self.store.get(key)
         if rec and url in rec:
             del rec[url]
-            if not rec:
-                self.store.pop(key, None)
-                self.kinds.pop(key, None)
-
-    async def expire(self):
-        now = time.time()
-        for key in list(self.store):
-            rec = {u: v for u, v in self.store[key].items() if now - v["seen"] <= self.ttl}
             if rec:
                 self.store[key] = rec
             else:
-                del self.store[key]
-                self.kinds.pop(key, None)
-                self._touched.pop(key, None)
+                self.store.pop(key, None)
+
+    async def expire(self):
+        now = time.time()
+        for n, (key, old) in enumerate(self.store.items()):
+            rec = {u: v for u, v in old.items() if now - v["seen"] <= self.ttl}
+            if not rec:
+                self.store.pop(key, None)
+            elif len(rec) < len(old):
+                self.store[key] = rec
+            if n % 1000 == 999:
+                await asyncio.sleep(0)  # let requests in while a big store is gone through
 
     # ---- asking
 
@@ -1572,8 +1665,9 @@ class Node:
     async def replicate(self):
         """Copy what this node holds to the nodes now closest to each hash. A hash that arrived or was
         copied in the last REPLICATE_KEY_AFTER is skipped: whoever sent it is copying it too."""
-        for key in list(self.store):
+        for key in self.store.keys():
             if time.time() - self._touched.get(key, 0) < REPLICATE_KEY_AFTER:
+                await asyncio.sleep(0)
                 continue
             links = self.links_for(key)
             if not links:
@@ -1665,7 +1759,7 @@ class Node:
             return None
         now = time.time()
         candidates = []
-        for key, rec in self.store.items():
+        for key, rec in self.store.sample(200):
             label = self.kinds.get(key)
             if not label:
                 continue
@@ -1683,8 +1777,10 @@ class Node:
             None, lambda: check_link(url, {kind: hx}, size, max_bytes=left)
         )
         self._spent.append((time.time(), max(res.nbytes, 0)))
-        if res.ok and key in self.store and url in self.store[key]:
-            self.store[key][url]["checked"] = time.time()
+        rec = self.store.get(key)
+        if res.ok and rec and url in rec:
+            rec[url]["checked"] = time.time()
+            self.store[key] = rec
         elif res.gone:
             self.drop_link(key, url)
         return url, res
@@ -3305,33 +3401,36 @@ async def cmd_import(args):
     print("They count as unchecked until someone downloads and confirms them.")
 
 
+def held_db_path():
+    return os.path.join(data_dir(), "held.sqlite")
+
+
 async def cmd_held(args):
-    path = os.path.join(data_dir(), "held.json")
-    try:
-        with open(path, encoding="utf-8") as f:
-            records = json.load(f).get("records", [])
-    except (OSError, ValueError, AttributeError):
+    path = held_db_path()
+    if not os.path.exists(path):
         sys.exit(f"No node data at {path}. Run this on a computer that runs `hashlinks node`.")
+    held = HeldStore(path)  # SQLite lets this read while the node keeps writing
     now = time.time()
-    files, links, checked = set(), 0, 0
+    files, links, checked = 0, 0, 0
     sites, sources = {}, {}
-    for r in records:
-        live = [lk for lk in r.get("links", []) if isinstance(lk, dict) and now - (lk.get("seen") or 0) < TTL]
+    for key, rec in held.items():
+        live = [(u, v) for u, v in rec.items() if now - (v.get("seen") or 0) < TTL]
         if not live:
             continue
-        files.add(r.get("hash"))
-        for lk in live:
+        files += 1
+        for url, v in live:
             links += 1
-            checked += bool(lk.get("checked"))
-            site = site_of(lk.get("url", ""))
+            checked += bool(v.get("checked"))
+            site = site_of(url)
             sites[site] = sites.get(site, 0) + 1
-            via = lk.get("via") or "not named"
+            via = v.get("via") or "not named"
             sources[via] = sources.get(via, 0) + 1
             if args.list:
-                print(f"{r.get('hash')}\t{lk.get('url')}")
+                print(f"{held.kinds.get(key)}\t{url}")
+    held.close()
     if args.list:
         return
-    print(f"This node holds {len(files)} file(s) and {links} link(s); {checked} of the links were checked by someone.")
+    print(f"This node holds {files} file(s) and {links} link(s); {checked} of the links were checked by someone.")
     if sites:
         top = sorted(sites.items(), key=lambda kv: -kv[1])[:10]
         print("Most links point at: " + ", ".join(f"{site} ({n})" for site, n in top))
@@ -3341,7 +3440,7 @@ async def cmd_held(args):
         )
     print(
         "Each record is kept on the 20 nodes closest to its hash, so while the network has 20 nodes or fewer, "
-        "every node holds all of it. The node saves this every 10 minutes."
+        "every node holds all of it."
     )
 
 
@@ -3367,13 +3466,16 @@ async def cmd_node(args):
         db=db,
         allow_private=args.allow_private,
         check_budget=args.check_budget,
-        held_path=os.path.join(data_dir(), "held.json"),
+        held_path=held_db_path(),
     )
     await node.start()
     print(f"hashlinks {VERSION} node {node.id[:16]} listening on {args.host}:{node.port}")
-    held = node.load_held()
-    if held:
-        print(f"Holding {held} hash(es) from before it last stopped.")
+    old = os.path.join(data_dir(), "held.json")
+    if os.path.exists(old):
+        print("Moving what this node held into its database; this takes a minute...")
+        print(f"Moved {node.load_held(old)} hash(es); the old file is now {old}.imported, which can be deleted.")
+    if len(node.store):
+        print(f"Holding {len(node.store)} hash(es) from before it last stopped.")
     addrs = [parse_addr(b) for b in (args.bootstrap or [])] + db.peers()
     ok = await join(node, addrs)
     if ok or addrs:

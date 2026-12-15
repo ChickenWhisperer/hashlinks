@@ -1502,7 +1502,7 @@ def test_checksum_lists():
 
 
 def test_node_keeps_what_it_holds_across_restarts(home, tmp_path):
-    path = str(tmp_path / "held.json")
+    path = str(tmp_path / "held.sqlite")
 
     async def go():
         a = await hl.Node(host="127.0.0.1", port=0, allow_private=True, held_path=path).start()
@@ -1510,14 +1510,38 @@ def test_node_keeps_what_it_holds_across_restarts(home, tmp_path):
         key = hl.dht_key("sha256", "ab" * 32)
         ok, _ = a.accept(key, [{"url": "https://example.com/f.bin", "size": 5}], label)
         old = "sha1:" + "cd" * 20
-        a.accept(hl.dht_key("sha1", "cd" * 20), [{"url": "https://example.com/old.bin"}], old)
-        a.store[hl.dht_key("sha1", "cd" * 20)]["https://example.com/old.bin"]["seen"] -= hl.TTL + 60
+        oldkey = hl.dht_key("sha1", "cd" * 20)
+        a.accept(oldkey, [{"url": "https://example.com/old.bin"}], old)
+        rec = a.store[oldkey]
+        rec["https://example.com/old.bin"]["seen"] -= hl.TTL + 60
+        a.store[oldkey] = rec
         assert ok
         await a.stop()
         b = await hl.Node(host="127.0.0.1", port=0, allow_private=True, held_path=path).start()
-        assert b.load_held() == 1  # the expired record stays gone
+        assert len(b.store) == 2 and b.links_for(oldkey) == []
+        await b.expire()  # the expired record goes
+        assert len(b.store) == 1 and oldkey not in b.store
         assert list(b.store[key]) == ["https://example.com/f.bin"] and b.kinds[key] == label
         await b.stop()
+
+    run(go())
+
+
+def test_node_moves_an_old_held_file_into_its_database(home, tmp_path):
+    old = tmp_path / "held.json"
+    hx = "ab" * 32
+    records = [
+        {"hash": "sha256:" + hx, "links": [{"url": "https://example.com/f.bin", "seen": time.time()}]},
+        {"hash": "sha1:" + "cd" * 20, "links": [{"url": "https://example.com/o.bin", "seen": 1.0}]},
+    ]
+    old.write_text(json.dumps({"version": 1, "records": records}))
+
+    async def go():
+        a = await hl.Node(host="127.0.0.1", port=0, allow_private=True, held_path=str(tmp_path / "h.sqlite")).start()
+        assert a.load_held(str(old)) == 1  # the expired one isn't taken
+        assert not old.exists() and (tmp_path / "held.json.imported").exists()
+        assert a.kinds[hl.dht_key("sha256", hx)] == "sha256:" + hx
+        await a.stop()
 
     run(go())
     assert hl.TTL == 30 * 24 * 3600
@@ -1797,7 +1821,7 @@ def test_downloads_stop_early_and_rechecks_are_small(home, ranged, tmp_path):
 
 
 def test_held_counts_what_a_node_holds(home, capsys):
-    path = os.path.join(hl.data_dir(), "held.json")
+    path = hl.held_db_path()
     with pytest.raises(SystemExit):
         hl.main(["held"])
 
