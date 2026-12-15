@@ -690,6 +690,10 @@ class NamePlugin(Plugin):
         """Why the last search on this site found nothing, when the site said (refused, blocked)."""
         return None
 
+    def unrelated(self, site):
+        """Results of the last search on this site that were about something else, so weren't opened."""
+        return []
+
     def search(self, site, name, size, hashes):
         """Addresses that may serve this file: the file itself, or pages that may link to it.
 
@@ -2407,12 +2411,15 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
             shown = site if via == site else f"{site} (through {via})"
             why = call_plugin(p, "note", site)
             unread = sum(1 for _, got in pages if got is None)
+            unrelated = call_plugin(p, "unrelated", site) or []
             if why and not results:
-                print(f"  {shown}: no results; {why}")
+                print(f"  {shown}: {why}" if unrelated else f"  {shown}: no results; {why}")
             else:
                 opened = f", {len(pages) - unread} of {len(pages)} page(s) opened" if pages else ""
+                skipped = f" ({len(unrelated)} more about something else)" if unrelated else ""
                 print(
-                    f"  {shown}: {len(results)} result(s){opened}, {len(cands)} link(s) to the file, {len(good)} match"
+                    f"  {shown}: {len(results)} result(s){skipped}{opened}, "
+                    f"{len(cands)} link(s) to the file, {len(good)} match"
                 )
             if verbose:
                 read = dict(pages)
@@ -2426,6 +2433,8 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
                     else:
                         note = f"{len(read[u])} link(s) to the file"
                     print(f"      {u}  ({note})")
+                for u in unrelated:
+                    print(f"      {u}  (about something else, not opened)")
                 for u, res in checks:
                     print(f"      tried {u}: {'matches' if res.ok else res.reason or 'no match'}")
             if good:

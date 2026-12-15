@@ -294,7 +294,10 @@ behind them. When an engine refuses a search, the line for that search says
 why in plain words. One that's blocking this computer or wants fewer
 searches is left out for the rest of the run at once, since SearXNG itself
 won't ask it again for an hour or more; one that refuses for another reason
-is left out after three in a row. `HASHLINKS_SEARXNG_ENGINES` picks the engines (default
+is left out after three in a row. A result that doesn't mention the file
+(in its address, title or text) isn't opened, since some engines answer
+searches they don't trust with popular pages about something else; an
+engine that sends only those three searches in a row is left out too. `HASHLINKS_SEARXNG_ENGINES` picks the engines (default
 google, startpage, bing, yahoo, brave, mojeek, qwant; DuckDuckGo is left
 out because it so often refuses SearXNG).
 

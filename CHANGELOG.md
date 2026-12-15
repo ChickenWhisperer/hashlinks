@@ -31,6 +31,9 @@
   A copy of a file found under another name counts as found.
 - `--by-name` says how many result pages opened, and `--verbose` lists each
   search's results, which pages opened and why each link didn't match.
+- `searxng`: results that don't mention the file aren't opened, so pages
+  about something else don't see your address, and an engine that sends
+  only such results three searches in a row is left out.
 - `searxng`: an engine that's blocking this computer or wants fewer searches
   is left out at once, since SearXNG won't ask it again for a while anyway,
   and refusals are explained in plain words.

@@ -6,6 +6,7 @@ These send file names to outside services, so they're off unless named with --us
 import atexit
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -38,6 +39,32 @@ STRIKES = 3  # searches in a row an engine fails before it's left out
 # Refusals after which SearXNG itself won't ask the engine again for an hour or more, so asking
 # again in this run would only print the same refusal. They're left out at once.
 BLOCKED = ("suspended", "access denied", "captcha", "too many requests")
+
+
+# Words too common in file names to show that a result is about this file.
+COMMON = set(
+    "zip rar tar tgz pdf exe msi bin img iso apk setup master main firmware driver drivers linux windows "
+    "source src release final version the and for with download install installer readme read html htm "
+    "doc docs data file files new old copy full free latest".split()
+)
+JUNK_STRIKES = 3  # searches in a row whose results all have nothing to do with the name
+
+
+def name_words(name):
+    """The words of a file name that show a result is about that file, like magisk in Magisk-22.1.zip."""
+    words = re.findall(r"[a-z0-9]+", name.lower())
+    return [w for w in words if len(w) >= 3 and w not in COMMON and not w.isdigit()]
+
+
+def about(name, text):
+    """Does this result (its address, title and text) mention the file? At least half of the
+    name's telling words must be in it, ignoring case, spaces and punctuation."""
+    flat = re.sub(r"[^a-z0-9]", "", text.lower())
+    words = name_words(name)
+    if not words:
+        stem = re.sub(r"[^a-z0-9]", "", name.lower().rsplit(".", 1)[0])
+        return bool(stem) and stem in flat
+    return sum(w in flat for w in words) * 2 >= len(words)
 
 
 def plain(why):
@@ -86,6 +113,8 @@ class SearXNG(NamePlugin):
         self.said = {}  # site -> why its engine gave no results last time, if it said
         self.asked = 0
         self.failed = {}
+        self.junk = {}  # engine -> searches in a row whose results were all about something else
+        self.skipped = {}  # site -> its last search's results that didn't mention the name
 
     def sites(self):
         # one site per engine behind the results, each with its own 10-second clock;
@@ -175,11 +204,25 @@ class SearXNG(NamePlugin):
             self.said[site] = f"your SearXNG didn't answer: {e}"
             self.strikes[engine] = self.strikes.get(engine, 0) + 1
             return []
-        out = []
+        out, unrelated = [], []
         for r in (data.get("results") or []) if isinstance(data, dict) else []:
             u = r.get("url") if isinstance(r, dict) else None
-            if isinstance(u, str) and u not in out:
-                out.append(u)
+            if not isinstance(u, str) or u in out or u in unrelated:
+                continue
+            text = " ".join(str(r.get(k) or "") for k in ("url", "title", "content"))
+            # some engines answer bots with results for something else; those pages aren't opened
+            (out if about(name, text) else unrelated).append(u)
+        out, unrelated = out[:10], unrelated[: max(0, 10 - len(out))]
+        self.skipped[site] = unrelated
+        self.junk[engine] = self.junk.get(engine, 0) + 1 if unrelated and not out else 0
+        if unrelated and not out:
+            self.said[site] = f"all {len(unrelated)} result(s) were about something else, so none were opened"
+            if self.junk[engine] >= JUNK_STRIKES:
+                self.strikes[engine] = STRIKES
+                self.said[site] += (
+                    f"; {SHOWN.get(engine, engine)} did that {JUNK_STRIKES} searches in a row, "
+                    "so it's left out for the rest of this run"
+                )
         said_no = False
         for e in (data.get("unresponsive_engines") or []) if isinstance(data, dict) else []:
             if isinstance(e, list) and e:
@@ -190,10 +233,17 @@ class SearXNG(NamePlugin):
                     self.said[site] = f"{SHOWN.get(engine, engine)} refused: {plain(why)}"
                     if any(b in why.lower() for b in BLOCKED):
                         self.strikes[engine] = STRIKES - 1  # this refusal makes it STRIKES
-        self.strikes[engine] = self.strikes.get(engine, 0) + 1 if said_no else 0
+        if said_no:
+            self.strikes[engine] = self.strikes.get(engine, 0) + 1
+        elif self.junk[engine] < JUNK_STRIKES:
+            self.strikes[engine] = 0
         if said_no and self.strikes[engine] == STRIKES:
             self.said[site] += "; it's left out for the rest of this run"
-        return out[:10]
+        return out
+
+    def unrelated(self, site):
+        """The last search's results on this site that didn't mention the name, so weren't opened."""
+        return self.skipped.pop(site, [])
 
     def summary(self):
         if not self.asked:

@@ -15,8 +15,10 @@ only the name: the hashes are there for checking on this computer. Every
 address it returns is downloaded and compared before anything is shared.
 `recipients()` names everyone who receives the names, one line each, for the
 warning shown before anything is sent; if the plugin passes names on to
-other services, name those too. `hashlinks/plugins/names.py` has two
-examples.
+other services, name those too. `note(site)` can say why the last search
+on a site gave nothing, and `unrelated(site)` can list results it left out
+as being about something else, for `--verbose`. `hashlinks/plugins/names.py`
+has two examples.
 
 The plugins that come with hashlinks are in `hashlinks/plugins/` and make
 good examples. `hashlinks plugins` lists every plugin it found and which are

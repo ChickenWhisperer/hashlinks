@@ -2290,7 +2290,11 @@ def test_by_name_refuses_tor(home):
 def test_searxng_asks_one_engine_at_a_time(monkeypatch):
     def respond(path):
         return {
-            "results": [{"url": "https://a.example/Tool.zip"}, {"url": "https://b.example/page"}],
+            "results": [
+                {"url": "https://a.example/Tool.zip"},
+                {"url": "https://b.example/page", "title": "Get the TOOL now", "content": "..."},
+                {"url": "https://c.example/cars", "title": "Electric cars", "content": "Buy one"},
+            ],
             "unresponsive_engines": [["bing", "CAPTCHA"]],
         }
 
@@ -2302,6 +2306,7 @@ def test_searxng_asks_one_engine_at_a_time(monkeypatch):
         assert sx.sites() == ["google", "bing"]  # DuckDuckGo shows Bing's results, so it takes Bing's turn
         got = sx.search("bing", "Tool.zip", 1, {"sha256": "ab" * 32})
         assert got == ["https://a.example/Tool.zip", "https://b.example/page"]
+        assert sx.unrelated("bing") == ["https://c.example/cars"]  # doesn't mention the file, so isn't opened
         q = urllib.parse.parse_qs(urllib.parse.urlparse(s.requests[0]).query)
         assert q["q"] == ['"Tool.zip"'] and q["engines"] == ["duckduckgo"] and q["format"] == ["json"]
         assert "ab" * 32 not in s.requests[0]  # hashes never go along with the name
@@ -2319,7 +2324,7 @@ assert settings["server"]["bind_address"] == "127.0.0.1" and "json" in settings[
 
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = json.dumps({"results": [{"url": "https://example.com/" + self.path[-8:]}]}).encode()
+        body = json.dumps({"results": [{"url": "https://example.com/" + self.path[-8:], "title": "Tool.zip"}]}).encode()
         self.send_response(200)
         self.end_headers()
         self.wfile.write(body)
@@ -2687,3 +2692,28 @@ def test_find_by_name_counts_a_renamed_copy_and_shows_results_when_asked(home, w
     assert f"      {base}/Tool.apk  (the file itself)" in out
     assert f"      {base}/missing.html  (couldn't be opened)" in out
     assert f"      tried {base}/Tool.apk: matches" in out
+
+
+def test_searxng_skips_results_about_something_else_and_stops_asking_an_engine_that_sends_only_those(
+    monkeypatch,
+):
+    assert names.name_words("Magisk-22.1.zip") == ["magisk"]
+    assert names.name_words("hl3140cw_cupswrapper_GPL_source_1.1.4-0.tar.gz") == ["hl3140cw", "cupswrapper", "gpl"]
+    assert names.about("hl3140cw_cupswrapper_GPL_source_1.1.4-0.tar.gz", "Brother HL-3140CW CUPSwrapper driver")
+    assert not names.about("Magisk-22.1.zip", "https://www.tesla.com/ Tesla Electric Cars")
+    assert names.about("Magisk-22.1.zip", "https://www.androidsage.com/2021/04/10/download-magisk-22-1-apk-and-zip/")
+    assert names.about("README.html", "the project's Readme") and not names.about("README.html", "nothing")
+
+    def respond(path):
+        return {"results": [{"url": f"https://tesla.example/{i}", "title": "Tesla"} for i in range(10)]}
+
+    with JSONServer(respond) as s:
+        monkeypatch.setenv("HASHLINKS_SEARXNG", s.url.rsplit("/api", 1)[0])
+        monkeypatch.setenv("HASHLINKS_SEARXNG_ENGINES", "bing,mojeek")
+        sx = names.SearXNG()
+        for _ in range(3):
+            assert sx.search("bing", "Magisk-22.1.zip", 1, {}) == []
+            assert len(sx.unrelated("bing")) == 10
+            why = sx.note("bing")
+            assert why.startswith("all 10 result(s) were about something else")
+        assert "Bing (Microsoft) did that 3 searches in a row" in why and sx.sites() == ["mojeek"]
