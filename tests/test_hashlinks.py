@@ -1,4 +1,6 @@
 import asyncio
+import datetime
+import importlib.util
 import base64
 import hashlib
 import http.server
@@ -2988,3 +2990,22 @@ def test_result_pages_on_different_sites_are_read_at_once_but_one_site_one_at_a_
     assert got[-1] == ("https://e.dev/broken", None)
     assert max(most.values()) == 1  # never two requests to one site at a time
     assert 1 < at_once[1] <= hl.PAGE_SITES
+
+
+def test_progress_graphs_read_only_counts():
+    spec = importlib.util.spec_from_file_location(
+        "progress", os.path.join(os.path.dirname(__file__), "..", "tools", "progress.py")
+    )
+    progress = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(progress)
+    row = progress.parse(
+        [
+            "This node holds 812 file(s) and 1034 link(s); 900 of the links were checked by someone.",
+            "21 of 78 file(s) have known links (the 57 from folders without any aren't listed).",
+        ]
+    )
+    assert row == {"links": "1034", "found": "21", "files": "78"}
+    t = datetime.datetime(2026, 12, 15, 5, 38, tzinfo=datetime.timezone.utc)
+    out = progress.chart("T", "% of files", [(t, 26.9), (t + datetime.timedelta(hours=3), 30.8)], top=100)
+    assert 'x-axis ["Dec 15 05:38", "Dec 15 08:38"]' in out and "line [26.9, 30.8]" in out
+    assert len(progress.thin(list(range(100)))) == progress.MOST

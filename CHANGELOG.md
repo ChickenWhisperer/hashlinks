@@ -59,6 +59,9 @@
   words, not only the exact name, since the Archive's search doesn't read
   the names of files inside items. Files are still only kept when their
   SHA-1 matches.
+- The README has two line graphs: how many links one node holds, and how
+  much of one example Downloads folder has known links. `tools/progress.py`
+  adds a measurement (counts only) to `docs/progress.csv` and redraws them.
 - `--by-name` reads result pages from different sites at the same time, up
   to four at once, so searches that give many pages finish sooner. Pages on
   one site are still read one after another.

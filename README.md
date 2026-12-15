@@ -492,6 +492,25 @@ downloaded at all.
   it can't go through Tor.
 - File contents never cross the network.
 
+## How much it finds
+
+How many links one node holds, and how much of one example Downloads
+folder has known links, measured now and then. Only the counts are kept,
+in `docs/progress.csv`; `tools/progress.py` adds a measurement and redraws
+these graphs.
+
+<!-- progress:start -->
+_Links one node holds: no measurements yet._
+
+```mermaid
+xychart-beta
+    title "Files with known links, in one example Downloads folder"
+    x-axis ["Dec 15 05:38"]
+    y-axis "% of files" 0 --> 100
+    line [26.9]
+```
+<!-- progress:end -->
+
 ## Limits
 
 - The network is new and small, so most files have no known links yet.
