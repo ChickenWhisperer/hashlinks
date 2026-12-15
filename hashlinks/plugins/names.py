@@ -471,10 +471,10 @@ class BraveAPI(NamePlugin):
             with urllib.request.urlopen(req, timeout=30) as resp:
                 data = json.loads(resp.read(4 << 20).decode("utf-8"))
                 left = brave_left(resp.headers.get("X-RateLimit-Remaining"), resp.headers.get("X-RateLimit-Policy"))
-                if left is not None:
+                if left:
+                    # Some plans send 0 here while searches still work, so 0 is never shown or
+                    # acted on: a key that's really used up gets HTTP 429, which is reported.
                     self.left = left
-                    if left == 0:  # the rest of the run would only be turned away
-                        self.stopped = "Brave says the key has no searches left this month"
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
                 self.stopped = f"Brave turned the key down (HTTP {e.code})"

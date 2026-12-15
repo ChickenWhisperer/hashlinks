@@ -55,8 +55,8 @@
   the file only in pieces or in a link are found too. Searches kept from
   before this change are asked again once.
 - `brave-api` reads how many searches the key has left from the window
-  Brave labels as the longest, and stops asking for the rest of the run once
-  Brave says none are left.
+  Brave labels as the longest, and no longer says a key that still works has
+  0 left.
 - `searxng` and `brave-api` open every result again: the check that left
   out results which didn't seem to mention the file was skipping real
   download pages. Brave searches kept from earlier runs have their skipped
