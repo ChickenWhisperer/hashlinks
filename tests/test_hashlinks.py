@@ -2248,6 +2248,7 @@ def test_find_by_name_takes_turns_between_sites(home, web, tmp_path, capsys):
     found, links = run(go())
     out = capsys.readouterr().out
     assert asked and "bank_statement.pdf  (looks personal)" in out and "WARNING" in out
+    assert "The names go to:\n  - google\n  - duckduckgo\n" in out
     sites = [(s, n) for s, n, _t in TwoEngines.calls]
     # found on google; the next file starts on duckduckgo right away, then google once it may be asked again
     assert sites == [
@@ -2497,6 +2498,10 @@ def test_searxng_spreads_searches_over_engines_that_share_results(monkeypatch):
         monkeypatch.setenv("HASHLINKS_SEARXNG", s.url.rsplit("/api", 1)[0])
         sx = names.SearXNG()
         assert sx.sites() == ["google", "bing", "brave", "mojeek", "qwant"]
+        assert sx.recipients() == [
+            f"your SearXNG at {sx.base}, which passes each name on to "
+            "Google, Startpage, Bing (Microsoft), Yahoo, Brave Search, Mojeek, Qwant"
+        ]
         assert sx.groups["google"] == ["google", "startpage"] and sx.groups["bing"] == ["bing", "yahoo"]
         for _ in range(4):
             sx.search("google", "Tool.zip", 1, {})

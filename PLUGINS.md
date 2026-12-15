@@ -13,7 +13,10 @@ A `NamePlugin` gives `sites()`, the separate sites it asks (each is asked at
 most once every 10 seconds), and `search(site, name, size, hashes)`. Send
 only the name: the hashes are there for checking on this computer. Every
 address it returns is downloaded and compared before anything is shared.
-`hashlinks/plugins/names.py` has two examples.
+`recipients()` names everyone who receives the names, one line each, for the
+warning shown before anything is sent; if the plugin passes names on to
+other services, name those too. `hashlinks/plugins/names.py` has two
+examples.
 
 The plugins that come with hashlinks are in `hashlinks/plugins/` and make
 good examples. `hashlinks plugins` lists every plugin it found and which are

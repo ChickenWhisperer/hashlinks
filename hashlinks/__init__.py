@@ -682,6 +682,10 @@ class NamePlugin(Plugin):
         """The separate sites this plugin asks. Each one is asked at most once every SITE_GAP seconds."""
         return [self.name]
 
+    def recipients(self):
+        """Who receives the names, one line each, for the warning before anything is sent."""
+        return list(self.sites())
+
     def search(self, site, name, size, hashes):
         """Addresses that may serve this file: the file itself, or pages that may link to it.
 
@@ -2188,14 +2192,19 @@ class SiteClock:
         self.next[site] = time.monotonic() + self.gap
 
 
-def confirm_names(to_send, skipped, sites, ask=input):
+def confirm_names(to_send, skipped, recipients, ask=input):
     """Show exactly what would be sent and where, and go on only if the person types y."""
     print()
     print("WARNING: --by-name sends file names to outside search services.")
     print("Those services see each name, and the address of this computer. Names can be personal,")
     print("so read the list. Only names are sent: never a file, never a hash. Matches are downloaded")
     print("and compared with your copy before anything is shared.")
-    print(f"\nWould send up to {len(to_send)} name(s) to: {', '.join(sites)}")
+    print("\nThe names go to:")
+    for line in recipients:
+        print(f"  - {line}")
+    print("Result pages are opened to look for the file, and matches are downloaded,")
+    print("so those sites see this computer's address too.")
+    print(f"\nWould send up to {len(to_send)} name(s):")
     for n in to_send[:50]:
         print(f"  {n}")
     if len(to_send) > 50:
@@ -2236,7 +2245,8 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
         for n, why in skipped[:20]:
             print(f"  {n}  ({why})")
         return {}
-    if not confirm_names(to_send, skipped, [s for _p, s in sites], ask=ask):
+    recipients = [line for p in plugins for line in (call_plugin(p, "recipients") or [])]
+    if not confirm_names(to_send, skipped, recipients, ask=ask):
         print("Nothing was sent.")
         return {}
     loop = asyncio.get_running_loop()

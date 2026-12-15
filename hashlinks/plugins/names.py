@@ -14,6 +14,17 @@ DEFAULT_ENGINES = "google,startpage,bing,yahoo,brave,mojeek,qwant"
 # themselves, so adding one spreads the searches thinner over each site instead of asking the
 # search engine behind them more often.
 RESULTS_FROM = {"startpage": "google", "yahoo": "bing", "duckduckgo": "bing", "swisscows": "bing"}
+SHOWN = {
+    "google": "Google",
+    "startpage": "Startpage",
+    "bing": "Bing (Microsoft)",
+    "yahoo": "Yahoo",
+    "duckduckgo": "DuckDuckGo",
+    "swisscows": "Swisscows",
+    "brave": "Brave Search",
+    "mojeek": "Mojeek",
+    "qwant": "Qwant",
+}
 STRIKES = 3  # searches in a row an engine fails before it's left out
 
 
@@ -42,6 +53,10 @@ class SearXNG(NamePlugin):
     def sites(self):
         # one site per engine behind the results, each with its own 10-second clock
         return list(self.groups)
+
+    def recipients(self):
+        names = ", ".join(SHOWN.get(e, e) for e in self.engines)
+        return [f"your SearXNG at {self.base}, which passes each name on to {names}"]
 
     def engine_for(self, site):
         """The next engine in this site's turn, leaving out ones that keep failing."""
@@ -101,6 +116,9 @@ class ArchiveSearch(NamePlugin):
 
     def sites(self):
         return ["archive.org"]
+
+    def recipients(self):
+        return [f"the Internet Archive's search ({ia_base()})"]
 
     def search(self, site, name, size, hashes):
         if self.stopped:

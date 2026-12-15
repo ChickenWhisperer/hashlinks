@@ -15,6 +15,9 @@
   engine behind them no more. Yahoo is on by default; DuckDuckGo is off,
   since it so often refuses SearXNG. An engine that refuses three searches
   in a row is left out after that.
+- The `--by-name` warning lists everyone who receives the names, including
+  the search engines your SearXNG passes them on to. Name search plugins
+  give that list with `recipients()`.
 - `--by-name` searches for archives first and skips files found inside
   them, so fewer names are sent.
 
