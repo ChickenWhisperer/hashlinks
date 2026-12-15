@@ -2295,6 +2295,7 @@ def test_searxng_asks_one_engine_at_a_time(monkeypatch):
 
     with JSONServer(respond) as s:
         monkeypatch.setenv("HASHLINKS_SEARXNG", s.url.rsplit("/api", 1)[0])
+        assert "duckduckgo" not in names.SearXNG().sites()  # left out unless asked for
         monkeypatch.setenv("HASHLINKS_SEARXNG_ENGINES", "google, duckduckgo")
         sx = names.SearXNG()
         assert sx.sites() == ["google", "duckduckgo"]

@@ -276,10 +276,11 @@ see the names and your computer's address, so it refuses to run with
 `--tor` rather than look private when it isn't. Nodes never see names.
 
 Each site is asked at most once every 10 seconds. With several, hashlinks
-takes turns: if Google was just asked, the next search goes to DuckDuckGo
+takes turns: if Google was just asked, the next search goes to Bing
 straight away. So the more engines, the faster it goes. With SearXNG every
 engine counts as its own site; `HASHLINKS_SEARXNG_ENGINES` picks them
-(default google, duckduckgo, bing, brave, mojeek, qwant, startpage).
+(default google, bing, brave, mojeek, qwant, startpage; DuckDuckGo is left
+out because it so often refuses SearXNG).
 
 Every result that ends in the file's name, and every link with that name on
 the first few result pages, is downloaded and compared with your copy. Only

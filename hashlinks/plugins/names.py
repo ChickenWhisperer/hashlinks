@@ -8,7 +8,7 @@ import urllib.parse
 
 from hashlinks import NamePlugin, get_json, is_hex
 
-DEFAULT_ENGINES = "google,duckduckgo,bing,brave,mojeek,qwant,startpage"
+DEFAULT_ENGINES = "google,bing,brave,mojeek,qwant,startpage"
 
 
 class SearXNG(NamePlugin):
