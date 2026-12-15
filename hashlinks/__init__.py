@@ -2284,7 +2284,7 @@ async def cmd_lookup(args):
             broken = []
         looked += 1
         with_links += bool(links)
-        if not links and path and size is not None:
+        if (not links or getattr(args, "search_known", False)) and path and size is not None:
             nameless.append((path, hashes, size))
         if not links and target in from_folders:
             unknown += 1
@@ -3721,6 +3721,12 @@ def main(argv=None):
         action="store_true",
         help="search for files nothing was found for by their names, with a name search plugin "
         "(sends the names, after asking you)",
+    )
+    p.add_argument(
+        "--search-known",
+        action="store_true",
+        help="with --by-name, search for files that already have links too; for testing the search "
+        "sites with files you know they hold",
     )
     p.add_argument(
         "--include",

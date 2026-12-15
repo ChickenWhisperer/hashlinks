@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `--search-known` searches by name for files that already have links too,
+  to test that a search site still finds things after many searches.
 - `--include NAME` searches for a name `--by-name` would leave out (a long
   number, a personal-looking name, or one that looks like your own work).
 - When a web search finds an Internet Archive item page (archive.org/details/
