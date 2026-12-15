@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import hashlinks as hl
-from hashlinks.plugins import chromium, commons, firefox, software_heritage, system_tags, wayback
+from hashlinks.plugins import chromium, commons, firefox, names, software_heritage, system_tags, wayback
 from hashlinks.plugins import git as gitplugin
 
 
@@ -946,6 +946,8 @@ def test_builtin_plugins_load():
         "wayback": "import",
         "commons": "import",
         "wikimedia": "lookup",
+        "searxng": "name",
+        "archive-search": "name",
         "checksums": "import",
         "packages": "import",
         "pypi": "import",
@@ -2163,3 +2165,168 @@ def test_import_stops_when_no_node_answers(home, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Announced links for 0 of 30 file(s)" in out
     assert f"Stopped after {hl.IMPORT_GIVE_UP}" in out and "Run the same import again later" in out
+
+
+# ---------------------------------------------------------------- finding files by name
+
+
+def test_names_that_look_personal_are_left_out():
+    keep = ["Magisk-v22.1.apk", "Framework_Laptop_13_BIOS_3.22.zip", "8205A.PDF", "Slope.html"]
+    assert [n for n in keep if hl.name_problem(n)] == []
+    leave = {
+        "client_secret_1360.apps.googleusercontent.com.json": "looks personal",
+        "1-260G6151049558.pdf": "long number",
+        "dadca8ae73a3e94e11231180970f4402.pdf": "long code",
+        "game": "too plain",
+        "bank_statement_march.pdf": "looks personal",
+        "me@example.com.txt": "looks personal",
+    }
+    for name, why in leave.items():
+        assert why in (hl.name_problem(name) or ""), name
+
+
+def test_name_candidates_reads_result_pages():
+    pages = {"https://a.example/page": ["https://cdn.example/files/Tool.zip"]}
+    results = ["https://b.example/dl/tool.ZIP", "https://a.example/page", "https://c.example/other"]
+    got = hl.name_candidates(results, "tool.zip", read_page=lambda u, n: pages.get(u, []))
+    assert got == ["https://b.example/dl/tool.ZIP", "https://cdn.example/files/Tool.zip"]
+    assert hl.same_name("https://x.example/a%20b/Tool%20Kit.zip?x=1", "tool kit.zip")
+
+
+class TwoEngines(hl.NamePlugin):
+    name = "two"
+    description = "test"
+    calls = []
+    answers = {}
+
+    def sites(self):
+        return ["google", "duckduckgo"]
+
+    def search(self, site, name, size, hashes):
+        TwoEngines.calls.append((site, name, round(time.monotonic(), 2)))
+        return TwoEngines.answers.get((site, name), [])
+
+
+def test_find_by_name_takes_turns_between_sites(home, web, tmp_path, capsys):
+    base, root = web
+    (root / "second.bin").write_bytes(b"second file " * 100)
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    for n in ("file.bin", "second.bin", "third.bin"):
+        (mine / n).write_bytes((root / n).read_bytes() if (root / n).exists() else b"nobody has this")
+    (mine / "bank_statement.pdf").write_bytes(b"private")
+    TwoEngines.calls = []
+    TwoEngines.answers = {
+        ("google", "file.bin"): [base + "/file.bin"],
+        ("google", "second.bin"): [base + "/other.bin", base + "/second.bin"],
+    }
+    files = []
+    for n in ("file.bin", "second.bin", "third.bin", "bank_statement.pdf"):
+        p = str(mine / n)
+        hashes, size = hl.file_hashes(p)
+        files.append((p, hashes, size))
+    asked = []
+
+    class Args:
+        allow_private = True
+        max_check = 1 << 30
+
+    async def go():
+        nodes = await make_net(2)
+        client = hl.Node(allow_private=True)
+        try:
+            await hl.join(client, [("127.0.0.1", nodes[0].port)])
+            db = hl.LocalDB()
+            found = await hl.find_by_name(
+                client, db, [TwoEngines()], files, Args, clock=hl.SiteClock(0.3), ask=lambda q: asked.append(q) or "y"
+            )
+            links = await client.lookup_file(files[1][1])
+            return found, links
+        finally:
+            await stop_all(nodes)
+
+    found, links = run(go())
+    out = capsys.readouterr().out
+    assert asked and "bank_statement.pdf  (looks personal)" in out and "WARNING" in out
+    sites = [(s, n) for s, n, _t in TwoEngines.calls]
+    # found on google; the next file starts on duckduckgo right away, then google once it may be asked again
+    assert sites == [
+        ("google", "file.bin"),
+        ("duckduckgo", "second.bin"),
+        ("google", "second.bin"),
+        ("duckduckgo", "third.bin"),
+        ("google", "third.bin"),
+    ]
+    times = {}
+    for s, _n, t in TwoEngines.calls:
+        assert t - times.get(s, -9) >= 0.29  # never two searches on one site closer than the gap
+        times[s] = t
+    assert found == {files[0][0]: [base + "/file.bin"], files[1][0]: [base + "/second.bin"]}
+    assert [lk["url"] for lk in links] == [base + "/second.bin"] and links[0]["checked"]  # shared, checked
+    assert "Found 2 of 3 file(s) by name" in out
+
+
+def test_find_by_name_sends_nothing_without_a_yes(home, tmp_path, capsys):
+    p = tmp_path / "Tool.zip"
+    p.write_bytes(b"x")
+    hashes, size = hl.file_hashes(str(p))
+    TwoEngines.calls = []
+
+    class Args:
+        allow_private = True
+        max_check = 1 << 30
+
+    found = run(hl.find_by_name(None, None, [TwoEngines()], [(str(p), hashes, size)], Args, ask=lambda q: "yes please"))
+    assert found == {} and TwoEngines.calls == [] and "Nothing was sent." in capsys.readouterr().out
+
+
+def test_by_name_refuses_tor(home):
+    with pytest.raises(SystemExit) as e:
+        hl.main(["lookup", "sha256:" + "a" * 64, "--by-name", "--tor"])
+    assert "Tor" in str(e.value)
+
+
+def test_searxng_asks_one_engine_at_a_time(monkeypatch):
+    def respond(path):
+        return {
+            "results": [{"url": "https://a.example/Tool.zip"}, {"url": "https://b.example/page"}],
+            "unresponsive_engines": [["bing", "CAPTCHA"]],
+        }
+
+    with JSONServer(respond) as s:
+        monkeypatch.setenv("HASHLINKS_SEARXNG", s.url.rsplit("/api", 1)[0])
+        monkeypatch.setenv("HASHLINKS_SEARXNG_ENGINES", "google, duckduckgo")
+        sx = names.SearXNG()
+        assert sx.sites() == ["google", "duckduckgo"]
+        got = sx.search("duckduckgo", "Tool.zip", 1, {"sha256": "ab" * 32})
+        assert got == ["https://a.example/Tool.zip", "https://b.example/page"]
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(s.requests[0]).query)
+        assert q["q"] == ['"Tool.zip"'] and q["engines"] == ["duckduckgo"] and q["format"] == ["json"]
+        assert "ab" * 32 not in s.requests[0]  # hashes never go along with the name
+        assert "bing (CAPTCHA)" in sx.summary()
+    monkeypatch.delenv("HASHLINKS_SEARXNG")
+    with pytest.raises(RuntimeError):
+        names.SearXNG()
+
+
+def test_archive_search_keeps_only_matching_sha1(monkeypatch):
+    sha1 = "cd" * 20
+
+    def respond(path):
+        if path.startswith("/advancedsearch.php"):
+            return {"response": {"docs": [{"identifier": "item1"}, {"identifier": "../evil"}]}}
+        if path == "/metadata/item1/files":
+            return {
+                "result": [
+                    {"name": "sub/Tool v2.zip", "sha1": sha1},
+                    {"name": "Tool.zip", "sha1": "ef" * 20},
+                ]
+            }
+        return {}
+
+    with JSONServer(respond) as s:
+        base = s.url.rsplit("/api", 1)[0]
+        monkeypatch.setenv("HASHLINKS_IA_BASE", base)
+        ia = names.ArchiveSearch()
+        assert ia.search("archive.org", "Tool.zip", 1, {"sha1": sha1}) == [f"{base}/download/item1/sub/Tool%20v2.zip"]
+        assert ia.summary() == "archive-search: found 1 of 1 file(s) searched for"

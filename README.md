@@ -260,6 +260,33 @@ that service the hashes of your files. The ones that come with hashlinks:
     hashlinks safe ~/src --use software-heritage
     hashlinks lookup ~/Pictures --use wikimedia
 
+#### Finding files by name
+
+Most files have no hash published anywhere, so no hash lookup can find
+them. `lookup --by-name` searches for those by their file names instead:
+
+    export HASHLINKS_SEARXNG=http://localhost:8888   # your own SearXNG, with JSON results on
+    hashlinks lookup ~/Downloads --by-name --use searxng --use archive-search
+
+It only searches for files nothing else found, and it never sends a name
+until you've read the list and typed y. Names that look personal (with long
+numbers or codes in them, or words like "secret" or "invoice") and names too
+plain to search for are left out, and the list says which. The search sites
+see the names and your computer's address, so it refuses to run with
+`--tor` rather than look private when it isn't. Nodes never see names.
+
+Each site is asked at most once every 10 seconds. With several, hashlinks
+takes turns: if Google was just asked, the next search goes to DuckDuckGo
+straight away. So the more engines, the faster it goes. With SearXNG every
+engine counts as its own site; `HASHLINKS_SEARXNG_ENGINES` picks them
+(default google, duckduckgo, bing, brave, mojeek, qwant, startpage).
+
+Every result that ends in the file's name, and every link with that name on
+the first few result pages, is downloaded and compared with your copy. Only
+exact matches are shared, so the next lookup finds them by hash with no name
+search at all. `archive-search` keeps only Internet Archive files whose
+published SHA-1 matches yours, so it rarely downloads a wrong file.
+
 `lookup` shares the links these plugins find, so the next person to look
 the file up gets it from the network without asking that service again.
 The network slowly learns what people actually look for. `--no-share`

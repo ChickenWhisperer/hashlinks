@@ -1,12 +1,19 @@
 # Writing a plugin
 
-A plugin finds links for files. It's a Python class, and there are three kinds:
+A plugin finds links for files. It's a Python class, and there are four kinds:
 
 | Kind | Used by | Asked | Returns |
 |------|---------|-------|---------|
 | `ScanPlugin` | `scan` | a file on this computer | addresses it may have come from |
 | `LookupPlugin` | `lookup`, `safe` | a file's hashes | addresses where a service has it |
+| `NamePlugin` | `lookup --by-name` | a file's name (after the person types y) | addresses that may serve it, or pages that may link to it |
 | `ImportPlugin` | `import NAME WHAT` | what to import | hashes and addresses from a public index |
+
+A `NamePlugin` gives `sites()`, the separate sites it asks (each is asked at
+most once every 10 seconds), and `search(site, name, size, hashes)`. Send
+only the name: the hashes are there for checking on this computer. Every
+address it returns is downloaded and compared before anything is shared.
+`hashlinks/plugins/names.py` has two examples.
 
 The plugins that come with hashlinks are in `hashlinks/plugins/` and make
 good examples. `hashlinks plugins` lists every plugin it found and which are

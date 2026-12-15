@@ -1,0 +1,117 @@
+"""Searching for files by name: through your own SearXNG, and in the Internet Archive's search.
+
+These send file names to outside services, so they're off unless named with --use, and
+`lookup --by-name` lists every name and asks before it sends any."""
+
+import os
+import urllib.parse
+
+from hashlinks import NamePlugin, get_json, is_hex
+
+DEFAULT_ENGINES = "google,duckduckgo,bing,brave,mojeek,qwant,startpage"
+
+
+class SearXNG(NamePlugin):
+    name = "searxng"
+    description = (
+        "searches for file names through your own SearXNG, one engine at a time "
+        "(set HASHLINKS_SEARXNG to its address; it needs JSON results turned on)"
+    )
+
+    def __init__(self):
+        self.base = (os.environ.get("HASHLINKS_SEARXNG") or "").rstrip("/")
+        if not self.base.startswith(("http://", "https://")):
+            raise RuntimeError("set HASHLINKS_SEARXNG to your SearXNG's address, like http://localhost:8888")
+        engines = os.environ.get("HASHLINKS_SEARXNG_ENGINES") or DEFAULT_ENGINES
+        self.engines = [e.strip() for e in engines.split(",") if e.strip()]
+        self.asked = 0
+        self.failed = {}
+
+    def sites(self):
+        # each engine is its own site, with its own 10-second clock
+        return self.engines
+
+    def search(self, site, name, size, hashes):
+        self.asked += 1
+        params = {"q": f'"{name}"', "format": "json", "engines": site}
+        try:
+            data = get_json(f"{self.base}/search?{urllib.parse.urlencode(params)}", timeout=30)
+        except (OSError, ValueError) as e:
+            self.failed[site] = str(e)
+            return []
+        out = []
+        for r in (data.get("results") or []) if isinstance(data, dict) else []:
+            u = r.get("url") if isinstance(r, dict) else None
+            if isinstance(u, str) and u not in out:
+                out.append(u)
+        for e in (data.get("unresponsive_engines") or []) if isinstance(data, dict) else []:
+            if isinstance(e, list) and e:
+                self.failed[str(e[0])] = str(e[1]) if len(e) > 1 else "didn't answer"
+        return out[:10]
+
+    def summary(self):
+        if not self.asked:
+            return None
+        line = f"{self.name}: {self.asked} search(es)"
+        if self.failed:
+            line += "; didn't answer: " + ", ".join(f"{e} ({why})" for e, why in self.failed.items())
+        return line
+
+
+def ia_base():
+    return os.environ.get("HASHLINKS_IA_BASE", "https://archive.org").rstrip("/")
+
+
+class ArchiveSearch(NamePlugin):
+    name = "archive-search"
+    description = (
+        "searches the Internet Archive for file names, then keeps only files whose SHA-1, "
+        "which the Archive publishes, matches yours"
+    )
+
+    def __init__(self):
+        self.asked = self.found = 0
+        self.stopped = None
+
+    def sites(self):
+        return ["archive.org"]
+
+    def search(self, site, name, size, hashes):
+        if self.stopped:
+            return []
+        self.asked += 1
+        base = ia_base()
+        params = [("q", f'"{name}"'), ("fl[]", "identifier"), ("rows", "5"), ("output", "json")]
+        try:
+            data = get_json(f"{base}/advancedsearch.php?{urllib.parse.urlencode(params)}", timeout=30)
+        except (OSError, ValueError) as e:
+            self.stopped = f"its search couldn't be reached ({e})"
+            return []
+        docs = ((data.get("response") or {}).get("docs") or []) if isinstance(data, dict) else []
+        want = (hashes.get("sha1") or "").lower()
+        out = []
+        for doc in docs:
+            ident = doc.get("identifier") if isinstance(doc, dict) else None
+            if not isinstance(ident, str) or "/" in ident or not ident:
+                continue
+            try:
+                files = get_json(f"{base}/metadata/{urllib.parse.quote(ident)}/files", timeout=30)
+            except (OSError, ValueError):
+                continue
+            for f in (files.get("result") or []) if isinstance(files, dict) else []:
+                fname, sha1 = f.get("name"), (f.get("sha1") or "").lower()
+                if not isinstance(fname, str) or not is_hex(sha1, 40):
+                    continue
+                if sha1 == want or (not want and os.path.basename(fname).lower() == name.lower()):
+                    out.append(f"{base}/download/{urllib.parse.quote(ident)}/{urllib.parse.quote(fname)}")
+        self.found += bool(out)
+        return out
+
+    def summary(self):
+        if not self.asked:
+            return None
+        line = f"{self.name}: found {self.found} of {self.asked} file(s) searched for"
+        return line + (f"; {self.stopped}" if self.stopped else "")
+
+
+PLUGINS = [SearXNG, ArchiveSearch]

@@ -20,6 +20,7 @@ import argparse
 import asyncio
 import glob
 import hashlib
+import html.parser
 import importlib
 import importlib.metadata
 import importlib.resources
@@ -473,6 +474,27 @@ class LookupPlugin(Plugin):
         return []
 
 
+class NamePlugin(Plugin):
+    """Searches for a file by its name, for files no one has shared a hash for. Used by `lookup --by-name`.
+
+    Off unless someone passes --use NAME, and even then nothing is sent until they type y,
+    because the file's name goes to that service. Whatever it returns is only a guess: each
+    address is downloaded and compared with the file before anything is shared."""
+
+    kind = "name"
+    default = False
+
+    def sites(self):
+        """The separate sites this plugin asks. Each one is asked at most once every SITE_GAP seconds."""
+        return [self.name]
+
+    def search(self, site, name, size, hashes):
+        """Addresses that may serve this file: the file itself, or pages that may link to it.
+
+        hashes are for checking on this computer; never send them along with the name."""
+        return []
+
+
 class ImportPlugin(Plugin):
     """Lists files from a public index that publishes their hashes. Used by `import NAME WHAT`."""
 
@@ -566,6 +588,7 @@ class DownloadHistoryPlugin(ScanPlugin):
 
 
 BUILTIN_PLUGINS = [
+    "names",
     "system_tags",
     "firefox",
     "chromium",
@@ -629,9 +652,12 @@ def load_plugins(warn=_warn):
             warn(f"Skipped plugin file {path}: {e}")
     plugins = {}
     for cls, origin in found:
-        ok = isinstance(cls, type) and issubclass(cls, (ScanPlugin, LookupPlugin, ImportPlugin))
+        ok = isinstance(cls, type) and issubclass(cls, (ScanPlugin, LookupPlugin, NamePlugin, ImportPlugin))
         if not ok or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", getattr(cls, "name", "") or ""):
-            warn(f"Skipped a plugin from {origin}: it needs to subclass ScanPlugin, LookupPlugin or ImportPlugin")
+            warn(
+                f"Skipped a plugin from {origin}: "
+                "it needs to subclass ScanPlugin, LookupPlugin, NamePlugin or ImportPlugin"
+            )
             warn("  and have a name of lower-case letters, digits and dashes")
             continue
         if cls.name in plugins:
@@ -1690,6 +1716,11 @@ async def count_seeders(links):
 def seeders_need_no_tor(args):
     if getattr(args, "seeders", False) and getattr(args, "tor", None):
         sys.exit("--seeders asks BitTorrent's network directly over UDP, which Tor can't carry. Leave out one of them.")
+    if getattr(args, "by_name", False) and getattr(args, "tor", None):
+        sys.exit(
+            "--by-name can't send its searches through Tor yet, so it would show search sites "
+            "this computer's address. Leave out one of them."
+        )
 
 
 def mark_standard_torrents(links, path, size):
@@ -1773,6 +1804,7 @@ async def cmd_lookup(args):
     if not targets:
         sys.exit("Nothing to look up.")
     unknown = looked = with_links = shared = 0
+    nameless = []  # files nothing was found for, for --by-name
     node = await client_node(args, db)
     for i, target in enumerate(targets, 1):
         if len(targets) > 1:
@@ -1794,6 +1826,8 @@ async def cmd_lookup(args):
             broken = []
         looked += 1
         with_links += bool(links)
+        if not links and path and size is not None:
+            nameless.append((path, hashes, size))
         if not links and target in from_folders:
             unknown += 1
             continue
@@ -1837,6 +1871,201 @@ async def cmd_lookup(args):
             print(line)
     if shared:
         print(f"Shared {shared} link(s) the plugins found, so the next lookup finds them on the network.")
+    if args.by_name and nameless:
+        namers = chosen_plugins(args.plugins, "name", args.use, args.skip)
+        if not namers:
+            print("\n--by-name needs a name search plugin; add --use searxng or --use archive-search.")
+            return
+        await find_by_name(node, db, namers, nameless, args)
+
+
+SITE_GAP = 10  # seconds between two name searches on the same site
+NAME_PAGES = 5  # result pages read for links to the file, per search
+MAX_PAGE = 2 << 20
+
+_PERSONAL = re.compile(
+    r"secret|token|passw|credential|private|statement|invoice|receipt|payslip|paystub|salary|"
+    r"\btax|bank|passport|licen[cs]e|resume|\bcv\b|medical|@",
+    re.IGNORECASE,
+)
+
+
+def name_problem(name):
+    """Why a file's name shouldn't be searched for, or None. Leaves out names that look personal
+    or carry account, order or ID numbers, and names too plain to find anything."""
+    stem, ext = os.path.splitext(name)
+    if not ext or len(stem) < 4:
+        return "too plain to search for"
+    if re.search(r"[0-9a-fA-F]{16,}", name):
+        return "has a long code in it"
+    if re.search(r"\d{6,}", name):
+        return "has a long number in it, like an account or order number"
+    if _PERSONAL.search(name):
+        return "looks personal"
+    return None
+
+
+def same_name(url, name):
+    """Does this address end in a file with this name (ignoring case)?"""
+    path = urllib.parse.urlsplit(url).path
+    return urllib.parse.unquote(path.rsplit("/", 1)[-1]).lower() == name.lower()
+
+
+class _Hrefs(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.hrefs = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            for k, v in attrs:
+                if k == "href" and v:
+                    self.hrefs.append(v)
+
+
+def links_on_page(url, name, timeout=20):
+    """Links on a web page that end in a file with this name."""
+    if not downloadable(url) or link_problem(url):
+        return []
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            if "html" not in (resp.headers.get("Content-Type") or "").lower():
+                return []
+            body = resp.read(MAX_PAGE).decode("utf-8", "replace")
+            base = resp.geturl()
+    except (OSError, ValueError):
+        return []
+    parser = _Hrefs()
+    try:
+        parser.feed(body)
+    except Exception:
+        return []
+    out = []
+    for h in parser.hrefs:
+        u = urllib.parse.urljoin(base, h)
+        if same_name(u, name) and not link_problem(u) and u not in out:
+            out.append(u)
+    return out
+
+
+def name_candidates(results, name, read_page=links_on_page):
+    """From a search's results, the addresses to try: results that are the file itself, then links
+    to the file on the first few result pages."""
+    direct = [u for u in results if same_name(u, name)]
+    out = list(direct)
+    for u in [u for u in results if u not in direct][:NAME_PAGES]:
+        for c in read_page(u, name):
+            if c not in out:
+                out.append(c)
+    return out
+
+
+class SiteClock:
+    """When each site may next be asked, so no site gets more than one search every SITE_GAP seconds."""
+
+    def __init__(self, gap=None):
+        self.gap = SITE_GAP if gap is None else gap
+        self.next = {}
+
+    def wait(self, site):
+        return max(0.0, self.next.get(site, 0.0) - time.monotonic())
+
+    def used(self, site):
+        self.next[site] = time.monotonic() + self.gap
+
+
+def confirm_names(to_send, skipped, sites, ask=input):
+    """Show exactly what would be sent and where, and go on only if the person types y."""
+    print()
+    print("WARNING: --by-name sends file names to outside search services.")
+    print("Those services see each name, and the address of this computer. Names can be personal,")
+    print("so read the list. Only names are sent: never a file, never a hash. Matches are downloaded")
+    print("and compared with your copy before anything is shared.")
+    print(f"\nWould send {len(to_send)} name(s) to: {', '.join(sites)}")
+    for n in to_send[:50]:
+        print(f"  {n}")
+    if len(to_send) > 50:
+        print(f"  ...and {len(to_send) - 50} more")
+    if skipped:
+        print(f"Left out {len(skipped)} name(s):")
+        for n, why in skipped[:20]:
+            print(f"  {n}  ({why})")
+        if len(skipped) > 20:
+            print(f"  ...and {len(skipped) - 20} more")
+    try:
+        answer = ask("Type y to send these names, anything else to stop: ")
+    except EOFError:
+        answer = ""
+    return answer.strip().lower() == "y"
+
+
+async def find_by_name(node, db, plugins, files, args, clock=None, ask=input):
+    """Search for files by name, check every hit against the file, and share the ones that match.
+    files is [(path, hashes, size)]. Returns {path: [matching urls]}."""
+    clock = clock or SiteClock()
+    sites = [(p, s) for p in plugins for s in (call_plugin(p, "sites") or [])]
+    if not sites:
+        print("No name search plugin could start, so nothing was searched.")
+        return {}
+    to_send, skipped, todo = [], [], []
+    for path, hashes, size in files:
+        name = os.path.basename(path)
+        why = name_problem(name)
+        if why:
+            skipped.append((name, why))
+        else:
+            todo.append((path, hashes, size))
+            if name not in to_send:
+                to_send.append(name)
+    if not todo:
+        print("Every name was left out, so nothing was searched:")
+        for n, why in skipped[:20]:
+            print(f"  {n}  ({why})")
+        return {}
+    if not confirm_names(to_send, skipped, [s for _p, s in sites], ask=ask):
+        print("Nothing was sent.")
+        return {}
+    loop = asyncio.get_running_loop()
+    found, searches = {}, 0
+    for i, (path, hashes, size) in enumerate(todo, 1):
+        name = os.path.basename(path)
+        tried = set()
+        print(f"{name}  ({i}/{len(todo)})")
+        while len(tried) < len(sites):
+            # the site that's free soonest; a site that was just asked waits SITE_GAP seconds
+            p, site = min((ps for ps in sites if ps not in tried), key=lambda ps: clock.wait(ps[1]))
+            tried.add((p, site))
+            await asyncio.sleep(clock.wait(site))
+            clock.used(site)
+            searches += 1
+            results = await loop.run_in_executor(None, plugin_urls, p, "search", site, name, size, hashes)
+            results = [u for u in results if downloadable(u) and not link_problem(u, args.allow_private)]
+            cands = await loop.run_in_executor(None, name_candidates, results, name)
+            good = []
+            for u in cands:
+                res = await loop.run_in_executor(
+                    None,
+                    lambda u=u, h=hashes, n=size, p=path: check_link(u, h, n, max_bytes=args.max_check, local=p),
+                )
+                if res.checked:
+                    db.add_check("sha256:" + hashes["sha256"], u, res.ok, res.reason)
+                if res.ok:
+                    good.append(u)
+            print(f"  {site}: {len(results)} result(s), {len(cands)} link(s) to the file, {len(good)} match")
+            if good:
+                now = time.time()
+                found[path] = good
+                links = [{"url": u, "checked": now, "size": size, "via": p.name} for u in good]
+                await node.announce("sha256:" + hashes["sha256"], links)
+                for u in good:
+                    print(f"  found {u}")
+                break
+    print(f"\nFound {len(found)} of {len(todo)} file(s) by name, in {searches} search(es).")
+    if found:
+        print("The matches were checked against your copies and shared, so the next lookup finds them by hash.")
+    return found
 
 
 def progress(i, n, what, keep=True):
@@ -2572,7 +2801,7 @@ async def cmd_held(args):
 
 
 async def cmd_plugins(args):
-    by_kind = {"scan": "scan", "lookup": "lookup and safe", "import": "import"}
+    by_kind = {"scan": "scan", "lookup": "lookup and safe", "name": "lookup --by-name", "import": "import"}
     for kind, used_by in by_kind.items():
         names = [(n, c, o) for n, (c, o) in args.plugins.items() if c.kind == kind]
         if not names:
@@ -2739,6 +2968,12 @@ def main(argv=None):
         "--torrents",
         action="store_true",
         help="also find torrents that hold the file, by its first piece, and confirm them against your copy",
+    )
+    p.add_argument(
+        "--by-name",
+        action="store_true",
+        help="search for files nothing was found for by their names, with a name search plugin "
+        "(sends the names, after asking you)",
     )
     p.add_argument(
         "--no-share",

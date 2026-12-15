@@ -12,6 +12,13 @@
 - Nodes now take 1,000 stores a minute from one sender and tell senders
   their limit, so imports go about five times faster. Older nodes still get
   the slower pace.
+- `lookup --by-name`: searches for files nothing else found by their names,
+  through your own SearXNG (`searxng`) or the Internet Archive's search
+  (`archive-search`). It lists every name and waits for you to type y,
+  leaves out names that look personal, asks each site at most once every
+  10 seconds while taking turns between sites, and shares only results
+  that match your copy byte for byte. Name search plugins are a new kind,
+  `NamePlugin`.
 - Big imports lost most of their files once a node was slow to answer: one
   timed-out request dropped that node, and after both were dropped every
   remaining file failed in seconds (the first seed shared about 60,000 of
