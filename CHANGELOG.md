@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-15)
 
 - `--search-known` searches by name for files that already have links too,
   to test that a search site still finds things after many searches.
