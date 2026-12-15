@@ -163,6 +163,8 @@ def svg(links, share, most=()):
         if not points:
             continue
         d = " ".join(f"{'M' if i == 0 else 'L'}{x(t):.1f},{y(v, top):.1f}" for i, (t, v) in enumerate(points))
+        if cls == "share" and points[-1][0] < last:
+            d += f" H{LEFT + pw}"  # the last count holds until the folder is looked up again
         out.append(f'<path class="{cls} line" d="{d}"/>')
         for t, v in points:
             out.append(f'<circle class="{cls}" cx="{x(t):.1f}" cy="{y(v, top):.1f}" r="4"/>')

@@ -68,7 +68,7 @@
 <circle class="links" cx="642.2" cy="181.5" r="4"/>
 <circle class="links" cx="661.1" cy="181.5" r="4"/>
 <circle class="links" cx="680.0" cy="181.5" r="4"/>
-<path class="share line" d="M100.5,330.0 L361.6,326.6 L375.4,259.0 L414.8,260.1 L446.5,260.1 L466.7,226.8"/>
+<path class="share line" d="M100.5,330.0 L361.6,326.6 L375.4,259.0 L414.8,260.1 L446.5,260.1 L466.7,226.8 H680"/>
 <circle class="share" cx="100.5" cy="330.0" r="4"/>
 <circle class="share" cx="361.6" cy="326.6" r="4"/>
 <circle class="share" cx="375.4" cy="259.0" r="4"/>
