@@ -37,7 +37,13 @@
 - New `brave-api` name search plugin: Brave's search API, which is made for
   programs, with your own key (`HASHLINKS_BRAVE_KEY` or
   `HASHLINKS_BRAVE_KEY_FILE`). The key goes only to Brave and is never
-  printed or shared.
+  printed or shared. Each search counts against the key's monthly allowance, so
+  Brave is only asked once the free searches found nothing, every related
+  result is read, results are kept for 30 days so a name isn't searched
+  twice, and the end of the run says how many searches the key has left.
+- Name search plugins that cost something can set `last_resort` (asked only
+  when the free ones found nothing) and `pages` (how many result pages to
+  read). Name search plugins' summaries are printed at the end of the run.
 - Name search plugins can ask for a longer wait between searches with
   `gap(site)`.
 - `searxng`: results that don't mention the file aren't opened, so pages

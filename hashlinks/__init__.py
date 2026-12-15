@@ -698,6 +698,11 @@ class NamePlugin(Plugin):
         """Seconds to wait between two searches on this site, when it wants more than SITE_GAP."""
         return None
 
+    # A search that costs something (an API with a monthly allowance) sets last_resort, so it's
+    # only asked once the free sites have found nothing, and pages, so every result it gives is read.
+    last_resort = False
+    pages = None
+
     def search(self, site, name, size, hashes):
         """Addresses that may serve this file: the file itself, or pages that may link to it.
 
@@ -2334,7 +2339,7 @@ def github_archives(url, name):
     return []
 
 
-def name_candidates(results, name, read_page=links_on_page, log=None):
+def name_candidates(results, name, read_page=links_on_page, log=None, pages=None):
     """From a search's results, the addresses to try: results that are the file itself, then links
     to the file on the first few result pages. log, if given, gets (page, links found or None)
     for each page read."""
@@ -2344,7 +2349,7 @@ def name_candidates(results, name, read_page=links_on_page, log=None):
         for c in github_archives(u, name):
             if c not in out:
                 out.append(c)
-    for u in [u for u in results if u not in direct][:NAME_PAGES]:
+    for u in [u for u in results if u not in direct][: pages or NAME_PAGES]:
         got = read_page(u, name)
         if log is not None:
             log.append((u, got))
@@ -2455,7 +2460,10 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
             continue
         while len(tried) < len(sites):
             # the site that's free soonest; a site that was just asked waits SITE_GAP seconds
-            p, site = min((ps for ps in sites if ps not in tried), key=lambda ps: clock.wait(ps[1]))
+            # sites that cost something go last, so they're only asked when the free ones found nothing
+            free = [ps for ps in sites if ps not in tried and not getattr(ps[0], "last_resort", False)]
+            left = free or [ps for ps in sites if ps not in tried]
+            p, site = min(left, key=lambda ps: clock.wait(ps[1]))
             tried.add((p, site))
             await asyncio.sleep(clock.wait(site))
             clock.used(site, call_plugin(p, "gap", site))
@@ -2464,7 +2472,9 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
             results = [u for u in results if downloadable(u) and not link_problem(u, args.allow_private)]
             pages = []
             try:
-                cands = await loop.run_in_executor(None, name_candidates, results, name, links_on_page, pages)
+                cands = await loop.run_in_executor(
+                    None, name_candidates, results, name, links_on_page, pages, getattr(p, "pages", None)
+                )
             except Exception as e:  # one bad page shouldn't end the whole search
                 print(f"  couldn't read the result pages from {site}: {e}")
                 cands = [u for u in results if same_name(u, name)]
@@ -2531,6 +2541,10 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
         print(f"{unsearched} of them were in archives it found, so their names were never sent.")
     if copies:
         print(f"{copies} of them were copies of files it found under another name, so their names were never sent.")
+    for p in plugins:
+        line = call_plugin(p, "summary")
+        if line:
+            print(line)
     return found
 
 

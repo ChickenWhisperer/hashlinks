@@ -18,7 +18,9 @@ warning shown before anything is sent; if the plugin passes names on to
 other services, name those too. `note(site)` can say why the last search
 on a site gave nothing, and `unrelated(site)` can list results it left out
 as being about something else, for `--verbose`, and `gap(site)` can ask for
-more than 10 seconds between two searches on a site. `hashlinks/plugins/names.py`
+more than 10 seconds between two searches on a site. A plugin whose searches
+cost something sets `last_resort = True`, so it's only asked once the free
+ones found nothing, and can set `pages` to read more result pages than five. `hashlinks/plugins/names.py`
 has two examples.
 
 The plugins that come with hashlinks are in `hashlinks/plugins/` and make

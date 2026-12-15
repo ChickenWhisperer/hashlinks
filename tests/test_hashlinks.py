@@ -2767,7 +2767,7 @@ def test_searxng_leaves_out_engines_whose_robots_txt_says_no(monkeypatch, capsys
     assert sx.sites() == ["duckduckgo"]
 
 
-def test_brave_api_uses_the_key_and_never_shows_it(monkeypatch, capsys):
+def test_brave_api_uses_the_key_and_never_shows_it(home, monkeypatch, capsys):
     key = "secret-brave-key-1234567890"
     seen = []
 
@@ -2790,6 +2790,7 @@ def test_brave_api_uses_the_key_and_never_shows_it(monkeypatch, capsys):
             data = json.dumps(body).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("X-RateLimit-Remaining", "1, 1999")
             self.end_headers()
             self.wfile.write(data)
 
@@ -2814,12 +2815,73 @@ def test_brave_api_uses_the_key_and_never_shows_it(monkeypatch, capsys):
         path, sent = seen[0]
         assert sent == key and key not in path and "ab" * 32 not in path
         assert urllib.parse.parse_qs(urllib.parse.urlparse(path).query)["q"] == ['"Tool.zip"']
+        assert "1 search(es); Brave says the key has 1999 left this month" in b.summary()
+        # a name searched in the last 30 days isn't searched again, even in a later run
+        again = names.BraveAPI()
+        assert again.search("brave-api", "tool.ZIP", 1, {}) == ["https://a.example/Tool.zip", "https://b.example/tool"]
+        assert len(seen) == 1 and "1 name(s) answered from searches in the last 30 days" in again.summary()
+        assert oct(os.stat(again.kept).st_mode & 0o777) == "0o600"
+        assert key not in open(again.kept).read()
+        assert names.BraveAPI.last_resort and names.BraveAPI.pages == 20
         monkeypatch.setenv("HASHLINKS_BRAVE_KEY", "wrong-key")
         bad = names.BraveAPI()
-        assert bad.search("brave-api", "Tool.zip", 1, {}) == []
+        assert bad.search("brave-api", "Other.zip", 1, {}) == []
         why = bad.note("brave-api")
         assert "turned the key down (HTTP 401)" in why and bad.sites() == []
         shown = " ".join([repr(b), str(b.recipients()), str(b.summary()), why, capsys.readouterr().out])
         assert key not in shown and "wrong-key" not in shown
     finally:
         srv.shutdown()
+
+
+def test_find_by_name_asks_a_paid_search_only_when_the_free_ones_found_nothing(home, web, tmp_path, capsys):
+    base, root = web
+    (root / "first-tool.bin").write_bytes(b"first file " * 100)
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    todo = []
+    for n in ("first-tool.bin", "second-tool.bin"):
+        (mine / n).write_bytes((root / n).read_bytes() if (root / n).exists() else b"nobody has this")
+        h, size = hl.file_hashes(str(mine / n))
+        todo.append((str(mine / n), h, size))
+    calls = []
+
+    class Free(hl.NamePlugin):
+        name = "free"
+
+        def sites(self):
+            return ["free"]
+
+        def search(self, site, name, size, hashes):
+            calls.append(("free", name))
+            return [base + "/first-tool.bin"] if name == "first-tool.bin" else []
+
+    class Paid(hl.NamePlugin):
+        name = "paid"
+        last_resort = True
+
+        def sites(self):
+            return ["paid"]
+
+        def search(self, site, name, size, hashes):
+            calls.append(("paid", name))
+            return []
+
+    class Args:
+        allow_private = True
+        max_check = 1 << 30
+
+    async def go():
+        nodes = await make_net(2)
+        client = hl.Node(allow_private=True)
+        try:
+            await hl.join(client, [("127.0.0.1", nodes[0].port)])
+            return await hl.find_by_name(
+                client, hl.LocalDB(), [Paid(), Free()], todo, Args, clock=hl.SiteClock(0.05), ask=lambda q: "y"
+            )
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+    # first-tool.bin was found free, so the paid search was never asked for it
+    assert calls == [("free", "first-tool.bin"), ("free", "second-tool.bin"), ("paid", "second-tool.bin")]

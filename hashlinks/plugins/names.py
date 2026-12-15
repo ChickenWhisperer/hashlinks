@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from hashlinks import USER_AGENT, NamePlugin, get_json, is_hex, robots_allows
+from hashlinks import USER_AGENT, NamePlugin, data_dir, get_json, is_hex, robots_allows
 
 # DuckDuckGo's html version is the one search page among these whose robots.txt lets programs in.
 DEFAULT_ENGINES = "duckduckgo"
@@ -347,8 +347,13 @@ def brave_key():
     return key.strip()
 
 
+BRAVE_KEEP = 30 * 86400  # how long a Brave search's results are kept, so a name isn't searched again
+
+
 class BraveAPI(NamePlugin):
     name = "brave-api"
+    last_resort = True  # each search counts against the key's monthly allowance
+    pages = 20  # every result that mentions the file is read, to get the most from each search
     description = (
         "searches for file names with Brave's search API, which is made for programs "
         "(set HASHLINKS_BRAVE_KEY, or HASHLINKS_BRAVE_KEY_FILE, to your key; it goes only to Brave)"
@@ -361,10 +366,12 @@ class BraveAPI(NamePlugin):
             raise RuntimeError(f"couldn't read the key file in HASHLINKS_BRAVE_KEY_FILE ({e.strerror})") from None
         if not self._key:
             raise RuntimeError("set HASHLINKS_BRAVE_KEY, or HASHLINKS_BRAVE_KEY_FILE, to your Brave Search API key")
-        self.asked = 0
+        self.asked = self.reused = 0
         self.stopped = None
         self.said = None
         self.skipped = []
+        self.left = None  # searches Brave says the key has left this month
+        self.kept = os.path.join(data_dir(), "brave-searches.json")
 
     def __repr__(self):  # never shows the key
         return "BraveAPI()"
@@ -383,9 +390,34 @@ class BraveAPI(NamePlugin):
         skipped, self.skipped = self.skipped, []
         return skipped
 
+    def load(self):
+        try:
+            with open(self.kept) as f:
+                kept = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        now = time.time()
+        return {k: v for k, v in kept.items() if isinstance(v, dict) and now - v.get("at", 0) < BRAVE_KEEP}
+
+    def keep(self, name, out, unrelated):
+        kept = self.load()
+        kept[name.lower()] = {"at": time.time(), "results": out, "unrelated": unrelated}
+        os.makedirs(os.path.dirname(self.kept), exist_ok=True)
+        tmp = self.kept + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(kept, f)
+        os.replace(tmp, self.kept)
+
     def search(self, site, name, size, hashes):
         if self.stopped:
             return []
+        done = self.load().get(name.lower())
+        if done:
+            # searched within the last 30 days: its results are read again without spending a search
+            self.reused += 1
+            self.said = "searched for this name in the last 30 days, so Brave wasn't asked again"
+            self.skipped = list(done.get("unrelated") or [])
+            return list(done.get("results") or [])
         self.asked += 1
         params = urllib.parse.urlencode({"q": f'"{name}"', "count": 20})
         req = urllib.request.Request(
@@ -395,6 +427,9 @@ class BraveAPI(NamePlugin):
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 data = json.loads(resp.read(4 << 20).decode("utf-8"))
+                left = re.findall(r"\d+", resp.headers.get("X-RateLimit-Remaining") or "")
+                if left:
+                    self.left = int(left[-1])  # "per second, per month"
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
                 self.stopped = f"Brave turned the key down (HTTP {e.code})"
@@ -418,12 +453,21 @@ class BraveAPI(NamePlugin):
             text = " ".join(str(r.get(k) or "") for k in ("url", "title", "description"))
             (out if about(name, text) else unrelated).append(u)
         self.skipped = unrelated
+        try:
+            self.keep(name, out, unrelated)
+        except OSError:
+            pass
         return out
 
     def summary(self):
-        if not self.asked:
+        if not self.asked and not self.reused:
             return None
-        return f"{self.name}: {self.asked} search(es)" + (f"; {self.stopped}" if self.stopped else "")
+        line = f"{self.name}: {self.asked} search(es)"
+        if self.reused:
+            line += f", {self.reused} name(s) answered from searches in the last 30 days"
+        if self.left is not None:
+            line += f"; Brave says the key has {self.left} left this month"
+        return line + (f"; {self.stopped}" if self.stopped else "")
 
 
 def ia_base():

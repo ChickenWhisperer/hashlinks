@@ -317,6 +317,13 @@ uses Brave's, with a key from your own Brave Search API account:
 its history. The key goes only to Brave's API, with each search, and is never
 printed, stored or shared with nodes.
 
+Brave's API gives a set number of searches a month, so hashlinks makes each
+one count. Brave is only asked for a file once the free searches found
+nothing, every result that mentions the file is read (not just the first
+few), and the results are kept on this computer for 30 days, so running the
+same lookup again doesn't search for the same names again. At the end it says
+how many searches Brave says the key has left this month.
+
 Every result that ends in the file's name, and every link on the first few
 result pages that ends in the name, names it in its query
 (`download.php?file=NAME`) or shows the name as its text, is downloaded and
