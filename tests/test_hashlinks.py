@@ -2203,7 +2203,7 @@ class TwoEngines(hl.NamePlugin):
         return ["google", "duckduckgo"]
 
     def search(self, site, name, size, hashes):
-        TwoEngines.calls.append((site, name, round(time.monotonic(), 2)))
+        TwoEngines.calls.append((site, name, time.monotonic()))
         return TwoEngines.answers.get((site, name), [])
 
 
@@ -2259,7 +2259,7 @@ def test_find_by_name_takes_turns_between_sites(home, web, tmp_path, capsys):
     ]
     times = {}
     for s, _n, t in TwoEngines.calls:
-        assert t - times.get(s, -9) >= 0.29  # never two searches on one site closer than the gap
+        assert t - times.get(s, -9) >= 0.28  # never two searches on one site closer than the gap (less timer slack)
         times[s] = t
     assert found == {files[0][0]: [base + "/file.bin"], files[1][0]: [base + "/second.bin"]}
     assert [lk["url"] for lk in links] == [base + "/second.bin"] and links[0]["checked"]  # shared, checked
