@@ -686,6 +686,10 @@ class NamePlugin(Plugin):
         """Who receives the names, one line each, for the warning before anything is sent."""
         return list(self.sites())
 
+    def note(self, site):
+        """Why the last search on this site found nothing, when the site said (refused, blocked)."""
+        return None
+
     def search(self, site, name, size, hashes):
         """Addresses that may serve this file: the file itself, or pages that may link to it.
 
@@ -2257,6 +2261,11 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
     for i, (path, hashes, size) in enumerate(todo, 1):
         name = os.path.basename(path)
         tried = set()
+        # sites can drop out along the way, when they keep refusing
+        sites = [(p, s) for p in plugins for s in (call_plugin(p, "sites") or [])]
+        if not sites:
+            print("Every search site stopped answering, so the rest weren't searched.")
+            break
         print(f"{name}  ({i}/{len(todo)})")
         if hashes["sha256"] in inside:
             found[path] = [lk["url"] for lk in inside[hashes["sha256"]]]
@@ -2285,7 +2294,11 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
                     good.append(u)
             via = getattr(p, "used", {}).get(site, site)
             shown = site if via == site else f"{site} (through {via})"
-            print(f"  {shown}: {len(results)} result(s), {len(cands)} link(s) to the file, {len(good)} match")
+            why = call_plugin(p, "note", site)
+            if why and not results:
+                print(f"  {shown}: no results; {why}")
+            else:
+                print(f"  {shown}: {len(results)} result(s), {len(cands)} link(s) to the file, {len(good)} match")
             if good:
                 now = time.time()
                 found[path] = good

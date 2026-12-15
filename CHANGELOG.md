@@ -15,6 +15,12 @@
   engine behind them no more. Yahoo is on by default; DuckDuckGo is off,
   since it so often refuses SearXNG. An engine that refuses three searches
   in a row is left out after that.
+- The Nix package comes with SearXNG. When `HASHLINKS_SEARXNG` isn't set,
+  `--use searxng` starts one on this computer at the first search (after
+  you've typed y), listening only to this computer, with its add-ons off so
+  it fetches nothing else, and stops it at the end.
+- `--by-name` says when a search engine refused a search and why, and stops
+  asking an engine that refused three in a row for the rest of the run.
 - The `--by-name` warning lists everyone who receives the names, including
   the search engines your SearXNG passes them on to. Name search plugins
   give that list with `recipients()`.

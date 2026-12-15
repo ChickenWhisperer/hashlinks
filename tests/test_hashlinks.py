@@ -2307,8 +2307,48 @@ def test_searxng_asks_one_engine_at_a_time(monkeypatch):
         assert "ab" * 32 not in s.requests[0]  # hashes never go along with the name
         assert "bing (CAPTCHA)" in sx.summary()
     monkeypatch.delenv("HASHLINKS_SEARXNG")
-    with pytest.raises(RuntimeError):
+    monkeypatch.setenv("HASHLINKS_SEARXNG_RUN", "no-such-searxng-here")
+    with pytest.raises(RuntimeError, match="install SearXNG"):
         names.SearXNG()
+
+
+FAKE_SEARXNG = """
+import http.server, json, os
+settings = json.load(open(os.environ["SEARXNG_SETTINGS_PATH"]))
+assert settings["server"]["bind_address"] == "127.0.0.1" and "json" in settings["search"]["formats"]
+
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"results": [{"url": "https://example.com/" + self.path[-8:]}]}).encode()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body)
+
+http.server.HTTPServer(("127.0.0.1", settings["server"]["port"]), H).serve_forever()
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a script as a program")
+def test_searxng_starts_its_own_when_none_is_given(tmp_path, monkeypatch):
+    run = tmp_path / "searxng-run"
+    run.write_text(f"#!{sys.executable}\n" + FAKE_SEARXNG)
+    run.chmod(0o755)
+    monkeypatch.delenv("HASHLINKS_SEARXNG", raising=False)
+    monkeypatch.setenv("HASHLINKS_SEARXNG_RUN", str(run))
+    sx = names.SearXNG()
+    try:
+        assert not sx.own and "runs on this computer only while hashlinks does" in sx.recipients()[0]
+        got = sx.search("google", "Tool.zip", 1, {})  # started at the first search, after the yes
+        assert sx.own and sx.base.startswith("http://127.0.0.1:")
+        assert len(got) == 1 and got[0].startswith("https://example.com/")
+    finally:
+        if sx.own:
+            sx.own.terminate()
+            sx.own.wait(10)
+    settings = json.loads(names.own_settings(["google", "startpage"], 1234))
+    assert settings["use_default_settings"]["engines"]["keep_only"] == ["google", "startpage"]
+    assert settings["engines"][1] == {"name": "startpage", "disabled": False, "inactive": False}
+    assert not any(v["active"] for v in settings["plugins"].values())
 
 
 def test_archive_search_keeps_only_matching_sha1(monkeypatch):
@@ -2511,3 +2551,21 @@ def test_searxng_spreads_searches_over_engines_that_share_results(monkeypatch):
         assert asked[:4] == ["google", "startpage", "google", "startpage"]
         # yahoo is asked in turn until it has refused three times, then bing takes its turns too
         assert asked[4:] == ["bing", "yahoo", "bing", "yahoo", "bing", "yahoo", "bing", "bing"]
+        assert "bing" in sx.sites()  # Bing itself still answers
+
+
+def test_searxng_says_when_an_engine_refuses_and_stops_asking_it(monkeypatch):
+    def respond(path):
+        return {"results": [], "unresponsive_engines": [["brave", "too many requests"]]}
+
+    with JSONServer(respond) as s:
+        monkeypatch.setenv("HASHLINKS_SEARXNG", s.url.rsplit("/api", 1)[0])
+        monkeypatch.setenv("HASHLINKS_SEARXNG_ENGINES", "brave,mojeek")
+        sx = names.SearXNG()
+        sx.search("mojeek", "Tool.zip", 1, {})
+        assert sx.note("mojeek") is None  # an engine that answered with nothing just found nothing
+        for _ in range(3):
+            sx.search("brave", "Tool.zip", 1, {})
+            why = sx.note("brave")
+        assert why.startswith("Brave Search refused: too many requests") and "left out after 3" in why
+        assert sx.sites() == ["mojeek"]

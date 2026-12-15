@@ -3,7 +3,15 @@
 These send file names to outside services, so they're off unless named with --use, and
 `lookup --by-name` lists every name and asks before it sends any."""
 
+import atexit
+import json
 import os
+import secrets
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
 import urllib.parse
 
 from hashlinks import NamePlugin, get_json, is_hex
@@ -36,27 +44,87 @@ class SearXNG(NamePlugin):
     )
 
     def __init__(self):
-        self.base = (os.environ.get("HASHLINKS_SEARXNG") or "").rstrip("/")
-        if not self.base.startswith(("http://", "https://")):
-            raise RuntimeError("set HASHLINKS_SEARXNG to your SearXNG's address, like http://localhost:8888")
         engines = os.environ.get("HASHLINKS_SEARXNG_ENGINES") or DEFAULT_ENGINES
         self.engines = [e.strip() for e in engines.split(",") if e.strip()]
+        self.base = (os.environ.get("HASHLINKS_SEARXNG") or "").rstrip("/")
+        self.own = None
+        self.run = None
+        if not self.base:
+            # started at the first search, so nothing runs unless the names are going to be sent
+            self.run = shutil.which(os.environ.get("HASHLINKS_SEARXNG_RUN") or "searxng-run")
+            if not self.run:
+                raise RuntimeError(
+                    "set HASHLINKS_SEARXNG to your SearXNG's address, like http://localhost:8888, "
+                    "or install SearXNG (the Nix package of hashlinks comes with it)"
+                )
+        elif not self.base.startswith(("http://", "https://")):
+            raise RuntimeError("HASHLINKS_SEARXNG should be an address, like http://localhost:8888")
         self.groups = {}  # the engine whose results they show -> the engines that show them
         for e in self.engines:
             self.groups.setdefault(RESULTS_FROM.get(e, e), []).append(e)
         self.turn = {g: 0 for g in self.groups}
         self.strikes = {}
         self.used = {}  # site -> the engine its last search went to
+        self.said = {}  # site -> why its engine gave no results last time, if it said
         self.asked = 0
         self.failed = {}
 
     def sites(self):
-        # one site per engine behind the results, each with its own 10-second clock
-        return list(self.groups)
+        # one site per engine behind the results, each with its own 10-second clock;
+        # a site whose engines all keep refusing is left alone for the rest of the run
+        return [g for g, es in self.groups.items() if any(self.strikes.get(e, 0) < STRIKES for e in es)]
+
+    def note(self, site):
+        """Why the last search on this site came back empty, when the engine said."""
+        return self.said.pop(site, None)
 
     def recipients(self):
         names = ", ".join(SHOWN.get(e, e) for e in self.engines)
+        if self.run:
+            return [f"{names}, through a SearXNG that runs on this computer only while hashlinks does"]
         return [f"your SearXNG at {self.base}, which passes each name on to {names}"]
+
+    def start_own(self):
+        """Start a SearXNG of our own on this computer, for this run only, and return its address.
+        It listens only to this computer and has only the chosen engines turned on."""
+        run = self.run
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        folder = tempfile.mkdtemp(prefix="hashlinks-searxng-")
+        path = os.path.join(folder, "settings.yml")
+        with open(path, "w") as f:
+            f.write(own_settings(self.engines, port))
+        log = open(os.path.join(folder, "log.txt"), "w")  # noqa: SIM115 (kept open while it runs)
+        env = dict(os.environ, SEARXNG_SETTINGS_PATH=path)
+        proc = subprocess.Popen([run], env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+
+        def stop():
+            proc.terminate()
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            log.close()
+            shutil.rmtree(folder, ignore_errors=True)
+
+        atexit.register(stop)
+        base = f"http://127.0.0.1:{port}"
+        print("Starting a SearXNG on this computer for name searches...")
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            try:
+                get_json(f"{base}/config", timeout=5)
+                self.own = proc
+                return base
+            except (OSError, ValueError):
+                time.sleep(0.5)
+        with open(os.path.join(folder, "log.txt")) as f:
+            tail = f.read()[-600:]
+        stop()
+        raise RuntimeError(f"the SearXNG it started didn't answer:\n{tail}")
 
     def engine_for(self, site):
         """The next engine in this site's turn, leaving out ones that keep failing."""
@@ -67,6 +135,17 @@ class SearXNG(NamePlugin):
         return e
 
     def search(self, site, name, size, hashes):
+        if not self.base:
+            try:
+                self.base = self.start_own()
+            except (OSError, RuntimeError) as e:
+                self.run = None
+                self.base = "-"
+                self.failed["searxng"] = str(e)
+                print(f"Couldn't start SearXNG, so it searched nothing: {e}")
+                return []
+        if self.base == "-":
+            return []
         self.asked += 1
         engine = self.engine_for(site)
         self.used[site] = engine
@@ -75,6 +154,7 @@ class SearXNG(NamePlugin):
             data = get_json(f"{self.base}/search?{urllib.parse.urlencode(params)}", timeout=30)
         except (OSError, ValueError) as e:
             self.failed[engine] = str(e)
+            self.said[site] = f"your SearXNG didn't answer: {e}"
             self.strikes[engine] = self.strikes.get(engine, 0) + 1
             return []
         out = []
@@ -85,9 +165,14 @@ class SearXNG(NamePlugin):
         said_no = False
         for e in (data.get("unresponsive_engines") or []) if isinstance(data, dict) else []:
             if isinstance(e, list) and e:
-                self.failed[str(e[0])] = str(e[1]) if len(e) > 1 else "didn't answer"
-                said_no = said_no or str(e[0]) == engine
+                why = str(e[1]) if len(e) > 1 else "didn't answer"
+                self.failed[str(e[0])] = why
+                if str(e[0]) == engine:
+                    said_no = True
+                    self.said[site] = f"{SHOWN.get(engine, engine)} refused: {why}"
         self.strikes[engine] = self.strikes.get(engine, 0) + 1 if said_no else 0
+        if said_no and self.strikes[engine] == STRIKES:
+            self.said[site] += f"; it's left out after {STRIKES} refusals in a row"
         return out[:10]
 
     def summary(self):
@@ -97,6 +182,42 @@ class SearXNG(NamePlugin):
         if self.failed:
             line += "; didn't answer: " + ", ".join(f"{e} ({why})" for e, why in self.failed.items())
         return line
+
+
+SEARXNG_ADDONS = (
+    "calculator",
+    "infinite_scroll",
+    "hash_plugin",
+    "self_info",
+    "unit_converter",
+    "ahmia_filter",
+    "hostnames",
+    "time_zone",
+    "oa_doi_rewrite",
+    "tor_check",
+    "tracker_url_remover",
+)
+
+
+def own_settings(engines, port):
+    """Settings for a SearXNG that only this run uses. JSON works as YAML, so no YAML library is needed."""
+    settings = {
+        "use_default_settings": {"engines": {"keep_only": engines}},
+        "general": {"instance_name": "hashlinks"},
+        "server": {
+            "bind_address": "127.0.0.1",
+            "port": port,
+            "secret_key": secrets.token_hex(32),
+            "limiter": False,
+            "public_instance": False,
+            "image_proxy": False,
+        },
+        "search": {"formats": ["html", "json"]},
+        # its add-ons fetch lists from other sites when it starts; searching needs none of them
+        "plugins": {f"searx.plugins.{n}.SXNGPlugin": {"active": False} for n in SEARXNG_ADDONS},
+        "engines": [{"name": e, "disabled": False, "inactive": False} for e in engines],
+    }
+    return json.dumps(settings, indent=2) + "\n"
 
 
 def ia_base():

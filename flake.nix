@@ -16,6 +16,8 @@
           pyproject = true;
           src = ./.;
           build-system = [ pkgs.python3Packages.setuptools ];
+          # `lookup --by-name --use searxng` starts this SearXNG for itself when HASHLINKS_SEARXNG isn't set
+          makeWrapperArgs = [ "--suffix" "PATH" ":" "${pkgs.searxng}/bin" ];
           # The tests run in CI; some need git and local sockets, which the build sandbox may not allow.
           doCheck = false;
           pythonImportsCheck = [ "hashlinks" ];

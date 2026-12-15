@@ -265,8 +265,14 @@ that service the hashes of your files. The ones that come with hashlinks:
 Most files have no hash published anywhere, so no hash lookup can find
 them. `lookup --by-name` searches for those by their file names instead:
 
-    export HASHLINKS_SEARXNG=http://localhost:8888   # your own SearXNG, with JSON results on
     hashlinks lookup ~/Downloads --by-name --use searxng --use archive-search
+
+The Nix package comes with SearXNG: when `HASHLINKS_SEARXNG` isn't set,
+hashlinks starts one on this computer at the first search, listening only
+to this computer, and stops it when it's done. To use a SearXNG you already
+run instead, set its address (it needs JSON results turned on):
+
+    export HASHLINKS_SEARXNG=http://localhost:8888
 
 It only searches for files nothing else found, and it never sends a name
 until you've read the list and typed y. Names that look personal (with long
@@ -284,8 +290,9 @@ Yahoo and DuckDuckGo show Bing's. These share one turn with that engine and
 take turns among themselves, so Google is still asked at most once every
 10 seconds, while Google and Startpage each get a search every 20. Adding
 such an engine makes it easier on each site, not harder on the engine
-behind them. An engine that refuses three searches in a row is left out of
-its turn after that. `HASHLINKS_SEARXNG_ENGINES` picks the engines (default
+behind them. When an engine refuses a search (a CAPTCHA, too many requests),
+the line for that search says so, and an engine that refuses three in a
+row is left out for the rest of the run. `HASHLINKS_SEARXNG_ENGINES` picks the engines (default
 google, startpage, bing, yahoo, brave, mojeek, qwant; DuckDuckGo is left
 out because it so often refuses SearXNG).
 
