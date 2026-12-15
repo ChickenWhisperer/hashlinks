@@ -438,6 +438,34 @@ def test_republish_drops_links_that_stopped_matching(home, web):
     run(go())
 
 
+def test_imported_links_are_announced_again_only_after_a_while(home):
+    async def go():
+        nodes = await make_net(3)
+        try:
+            db = hl.LocalDB()
+            fresh, stale = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+            db.add_mine_many(
+                [
+                    (fresh, "https://example.com/a", 1, time.time(), "imported"),
+                    (stale, "https://example.com/b", 2, time.time() - hl.IMPORTED_REFRESH - 10, "imported"),
+                    ("c" * 64, "https://example.com/c", 3, None, "imported"),
+                ]
+            )
+            n = hl.Node(allow_private=True, db=db)
+            await n.bootstrap([("127.0.0.1", nodes[0].port)])
+            await n.republish_mine()
+            assert await n.lookup("a" * 64) == []
+            assert [lk["url"] for lk in await n.lookup("b" * 64)] == ["https://example.com/b"]
+            assert [lk["url"] for lk in await n.lookup("c" * 64)] == ["https://example.com/c"]
+            when = {r[1]: r[3] for r in db.mine()}
+            assert all(time.time() - when[u] < 60 for u in when)
+            assert len(db.mine()) == 3
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
 # ---------------------------------------------------------------- 0.2
 
 

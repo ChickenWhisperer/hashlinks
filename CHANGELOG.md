@@ -9,6 +9,11 @@
   the database (this takes a minute) and renames it `held.json.imported`.
   Nothing is lost on a crash, and `hashlinks held` reads the database while
   the node runs.
+- A node no longer re-announces every imported link each day. Imported
+  links are announced when imported and then again only if they haven't been
+  for 15 days (the seed timer re-imports its lists every 14), and a node
+  reads its own links a few thousand at a time instead of all at once, so
+  millions of imported links fit in a small server's memory.
 
 - Files inside archives: when `lookup` finds where a `.zip` or `.tar`
   archive can be downloaded, it hashes the files in your copy and shares

@@ -53,6 +53,7 @@ ALPHA = 3  # parallel queries during a lookup
 ID_BITS = 256
 TTL = 30 * 24 * 3600  # a link fades this long after its last announce
 REPUBLISH_EVERY = 24 * 3600  # how often a node re-announces its own links
+IMPORTED_REFRESH = 15 * 24 * 3600  # imported links are announced again only this long after the last time
 REPLICATE_EVERY = 3600  # how often a node copies what it holds to the closest nodes
 DROP_AFTER_FAILS = 3  # requests to a node that fail in a row before it's dropped from the routing table
 IMPORT_GIVE_UP = 10
@@ -982,9 +983,32 @@ class LocalDB:
         self.db.executemany("INSERT OR REPLACE INTO mine VALUES (?,?,?,?,?)", rows)
         self.db.commit()
 
+    def mark_announced(self, rows, when):
+        """Record when imported (hash, url) rows were last announced; old rows may keep a bare hex hash."""
+        self.db.executemany(
+            "UPDATE mine SET checked_at = ? WHERE hash IN (?, ?) AND url = ?",
+            [(when, h, h.split(":", 1)[-1], u) for h, u in rows],
+        )
+        self.db.commit()
+
     def mine(self):
-        rows = self.db.execute("SELECT hash, url, size, checked_at, status FROM mine").fetchall()
-        return [(h if ":" in h else "sha256:" + h, u, s, c, st) for h, u, s, c, st in rows]
+        return list(self.mine_by_hash())
+
+    def mine_by_hash(self, batch=5000):
+        """Every row of mine, in hash order, read a batch at a time so millions of imported rows
+        never sit in memory at once."""
+        last = ("", "")
+        while True:
+            rows = self.db.execute(
+                "SELECT hash, url, size, checked_at, status FROM mine WHERE (hash, url) > (?, ?)"
+                " ORDER BY hash, url LIMIT ?",
+                (*last, batch),
+            ).fetchall()
+            if not rows:
+                return
+            for h, u, s, c, st in rows:
+                yield h if ":" in h else "sha256:" + h, u, s, c, st
+            last = (rows[-1][0], rows[-1][1])
 
     def add_check(self, h, url, ok, reason):
         self.db.execute("INSERT OR REPLACE INTO checks VALUES (?,?,?,?,?)", (h, url, time.time(), int(ok), reason))
@@ -1714,9 +1738,29 @@ class Node:
         if not self.db:
             return
         now = time.time()
-        groups = {}
-        for label, url, size, checked_at, status in self.db.mine():
+        group_label, group, refreshed = None, [], []
+
+        async def flush():
+            if group:
+                await self.announce(group_label, group)
+
+        for label, url, size, checked_at, status in self.db.mine_by_hash():
+            if label != group_label:
+                await flush()
+                group_label, group = label, []
             if status == "failed":
+                continue
+            if status == "imported":
+                # From a list with published hashes (`import`). The seed timer imports its lists again
+                # every two weeks, so these are announced only when that hasn't happened for a while;
+                # announcing millions of them every day would take longer than a day.
+                if checked_at and now - checked_at < IMPORTED_REFRESH:
+                    continue
+                refreshed.append((label, url))
+                if len(refreshed) >= 5000:
+                    self.db.mark_announced(refreshed, now)
+                    refreshed = []
+                group.append({"url": url, "checked": None, "size": size})
                 continue
             if status == "freed":
                 # a file you freed: re-downloading it every week would be a lot, so only check the
@@ -1729,7 +1773,7 @@ class Node:
                         self.db.add_mine(label, url, size, checked_at, "failed")
                         print(f"A link to a file you freed stopped working: {url} ({why})", file=sys.stderr)
                         continue
-                groups.setdefault(label, []).append({"url": url, "checked": checked_at, "size": size})
+                group.append({"url": url, "checked": checked_at, "size": size})
                 continue
             if status == "matches" and (checked_at is None or now - checked_at > RECHECK_AFTER):
                 kind, hx = parse_hash(label)
@@ -1740,11 +1784,10 @@ class Node:
                 if res.ok:
                     checked_at = now
                     self.db.add_mine(label, url, size, now, "matches")
-            groups.setdefault(label, []).append(
-                {"url": url, "checked": checked_at if status == "matches" else None, "size": size}
-            )
-        for label, links in groups.items():
-            await self.announce(label, links)
+            group.append({"url": url, "checked": checked_at if status == "matches" else None, "size": size})
+        await flush()
+        if refreshed:
+            self.db.mark_announced(refreshed, now)
 
     def _budget_left(self):
         now = time.time()
@@ -3373,7 +3416,9 @@ async def cmd_import(args):
     if len(grouped) > STORE_PACE:
         mins = -(-len(grouped) // STORE_PACE)
         print(f"Nodes take a few hundred files a minute from one computer, so this can take up to {mins} minutes.")
-    db.add_mine_many([(label, lk["url"], lk.get("size"), None, "imported") for label, lk in records])
+    # for imported rows, checked_at holds when they were last announced (see republish_mine)
+    now = time.time()
+    db.add_mine_many([(label, lk["url"], lk.get("size"), now, "imported") for label, lk in records])
     in_a_row = 0
     for label, links in grouped.items():
         took = await node.announce(label, links)
