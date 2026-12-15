@@ -2273,7 +2273,9 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
                     db.add_check("sha256:" + hashes["sha256"], u, res.ok, res.reason)
                 if res.ok:
                     good.append(u)
-            print(f"  {site}: {len(results)} result(s), {len(cands)} link(s) to the file, {len(good)} match")
+            via = getattr(p, "used", {}).get(site, site)
+            shown = site if via == site else f"{site} (through {via})"
+            print(f"  {shown}: {len(results)} result(s), {len(cands)} link(s) to the file, {len(good)} match")
             if good:
                 now = time.time()
                 found[path] = good

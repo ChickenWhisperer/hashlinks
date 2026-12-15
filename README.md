@@ -277,9 +277,16 @@ see the names and your computer's address, so it refuses to run with
 
 Each site is asked at most once every 10 seconds. With several, hashlinks
 takes turns: if Google was just asked, the next search goes to Bing
-straight away. So the more engines, the faster it goes. With SearXNG every
-engine counts as its own site; `HASHLINKS_SEARXNG_ENGINES` picks them
-(default google, bing, brave, mojeek, qwant, startpage; DuckDuckGo is left
+straight away. So the more engines, the faster it goes.
+
+Some engines show another engine's results: Startpage shows Google's, and
+Yahoo and DuckDuckGo show Bing's. These share one turn with that engine and
+take turns among themselves, so Google is still asked at most once every
+10 seconds, while Google and Startpage each get a search every 20. Adding
+such an engine makes it easier on each site, not harder on the engine
+behind them. An engine that refuses three searches in a row is left out of
+its turn after that. `HASHLINKS_SEARXNG_ENGINES` picks the engines (default
+google, startpage, bing, yahoo, brave, mojeek, qwant; DuckDuckGo is left
 out because it so often refuses SearXNG).
 
 Every result that ends in the file's name, and every link with that name on

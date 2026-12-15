@@ -9,6 +9,12 @@
   `restore` and nodes' link checks download the archive and read the file
   out of it. Nodes older than this release can't check such links and may
   drop them, so update nodes first.
+- `searxng`: engines that show another engine's results (Startpage shows
+  Google's; Yahoo and DuckDuckGo show Bing's) share that engine's turn and
+  take turns among themselves, so each site gets fewer searches and the
+  engine behind them no more. Yahoo is on by default; DuckDuckGo is off,
+  since it so often refuses SearXNG. An engine that refuses three searches
+  in a row is left out after that.
 - `--by-name` searches for archives first and skips files found inside
   them, so fewer names are sent.
 

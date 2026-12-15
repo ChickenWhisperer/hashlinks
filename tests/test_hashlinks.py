@@ -2295,11 +2295,11 @@ def test_searxng_asks_one_engine_at_a_time(monkeypatch):
 
     with JSONServer(respond) as s:
         monkeypatch.setenv("HASHLINKS_SEARXNG", s.url.rsplit("/api", 1)[0])
-        assert "duckduckgo" not in names.SearXNG().sites()  # left out unless asked for
+        assert "duckduckgo" not in names.SearXNG().groups["bing"]  # left out unless asked for
         monkeypatch.setenv("HASHLINKS_SEARXNG_ENGINES", "google, duckduckgo")
         sx = names.SearXNG()
-        assert sx.sites() == ["google", "duckduckgo"]
-        got = sx.search("duckduckgo", "Tool.zip", 1, {"sha256": "ab" * 32})
+        assert sx.sites() == ["google", "bing"]  # DuckDuckGo shows Bing's results, so it takes Bing's turn
+        got = sx.search("bing", "Tool.zip", 1, {"sha256": "ab" * 32})
         assert got == ["https://a.example/Tool.zip", "https://b.example/page"]
         q = urllib.parse.parse_qs(urllib.parse.urlparse(s.requests[0]).query)
         assert q["q"] == ['"Tool.zip"'] and q["engines"] == ["duckduckgo"] and q["format"] == ["json"]
@@ -2484,3 +2484,25 @@ def test_archives_made_to_cause_trouble_are_cut_short(tmp_path, monkeypatch):
         raw[at : at + 4] = (10).to_bytes(4, "little")
     bomb.write_bytes(bytes(raw))
     assert hl.hash_members(str(bomb)) == {}
+
+
+def test_searxng_spreads_searches_over_engines_that_share_results(monkeypatch):
+    def respond(path):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
+        if q["engines"] == ["yahoo"]:
+            return {"results": [], "unresponsive_engines": [["yahoo", "CAPTCHA"]]}
+        return {"results": []}
+
+    with JSONServer(respond) as s:
+        monkeypatch.setenv("HASHLINKS_SEARXNG", s.url.rsplit("/api", 1)[0])
+        sx = names.SearXNG()
+        assert sx.sites() == ["google", "bing", "brave", "mojeek", "qwant"]
+        assert sx.groups["google"] == ["google", "startpage"] and sx.groups["bing"] == ["bing", "yahoo"]
+        for _ in range(4):
+            sx.search("google", "Tool.zip", 1, {})
+        for _ in range(8):
+            sx.search("bing", "Tool.zip", 1, {})
+        asked = [urllib.parse.parse_qs(urllib.parse.urlparse(r).query)["engines"][0] for r in s.requests]
+        assert asked[:4] == ["google", "startpage", "google", "startpage"]
+        # yahoo is asked in turn until it has refused three times, then bing takes its turns too
+        assert asked[4:] == ["bing", "yahoo", "bing", "yahoo", "bing", "yahoo", "bing", "bing"]

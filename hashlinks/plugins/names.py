@@ -8,7 +8,13 @@ import urllib.parse
 
 from hashlinks import NamePlugin, get_json, is_hex
 
-DEFAULT_ENGINES = "google,bing,brave,mojeek,qwant,startpage"
+DEFAULT_ENGINES = "google,startpage,bing,yahoo,brave,mojeek,qwant"
+
+# Engines that show another engine's results. They share that engine's turn and take turns among
+# themselves, so adding one spreads the searches thinner over each site instead of asking the
+# search engine behind them more often.
+RESULTS_FROM = {"startpage": "google", "yahoo": "bing", "duckduckgo": "bing", "swisscows": "bing"}
+STRIKES = 3  # searches in a row an engine fails before it's left out
 
 
 class SearXNG(NamePlugin):
@@ -24,29 +30,49 @@ class SearXNG(NamePlugin):
             raise RuntimeError("set HASHLINKS_SEARXNG to your SearXNG's address, like http://localhost:8888")
         engines = os.environ.get("HASHLINKS_SEARXNG_ENGINES") or DEFAULT_ENGINES
         self.engines = [e.strip() for e in engines.split(",") if e.strip()]
+        self.groups = {}  # the engine whose results they show -> the engines that show them
+        for e in self.engines:
+            self.groups.setdefault(RESULTS_FROM.get(e, e), []).append(e)
+        self.turn = {g: 0 for g in self.groups}
+        self.strikes = {}
+        self.used = {}  # site -> the engine its last search went to
         self.asked = 0
         self.failed = {}
 
     def sites(self):
-        # each engine is its own site, with its own 10-second clock
-        return self.engines
+        # one site per engine behind the results, each with its own 10-second clock
+        return list(self.groups)
+
+    def engine_for(self, site):
+        """The next engine in this site's turn, leaving out ones that keep failing."""
+        group = self.groups.get(site, [site])
+        live = [e for e in group if self.strikes.get(e, 0) < STRIKES] or group
+        e = live[self.turn.get(site, 0) % len(live)]
+        self.turn[site] = self.turn.get(site, 0) + 1
+        return e
 
     def search(self, site, name, size, hashes):
         self.asked += 1
-        params = {"q": f'"{name}"', "format": "json", "engines": site}
+        engine = self.engine_for(site)
+        self.used[site] = engine
+        params = {"q": f'"{name}"', "format": "json", "engines": engine}
         try:
             data = get_json(f"{self.base}/search?{urllib.parse.urlencode(params)}", timeout=30)
         except (OSError, ValueError) as e:
-            self.failed[site] = str(e)
+            self.failed[engine] = str(e)
+            self.strikes[engine] = self.strikes.get(engine, 0) + 1
             return []
         out = []
         for r in (data.get("results") or []) if isinstance(data, dict) else []:
             u = r.get("url") if isinstance(r, dict) else None
             if isinstance(u, str) and u not in out:
                 out.append(u)
+        said_no = False
         for e in (data.get("unresponsive_engines") or []) if isinstance(data, dict) else []:
             if isinstance(e, list) and e:
                 self.failed[str(e[0])] = str(e[1]) if len(e) > 1 else "didn't answer"
+                said_no = said_no or str(e[0]) == engine
+        self.strikes[engine] = self.strikes.get(engine, 0) + 1 if said_no else 0
         return out[:10]
 
     def summary(self):
