@@ -198,7 +198,7 @@ def draw(rows):
         block = (
             f"{START}\n"
             "![Links one node holds (left axis), and the share of one example Downloads folder's "
-            "files with known links (right axis), over time](docs/progress.svg)\n"
+            f"files with known links (right axis), over time](docs/progress.svg?v={len(rows)})\n"
             f"{END}"
         )
     with open(README, encoding="utf-8") as f:

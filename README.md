@@ -539,7 +539,7 @@ the few that were never on the web (made by or sent only to its owner).
 Time runs to scale, in UTC, with a dot for each measurement.
 
 <!-- progress:start -->
-![Links one node holds (left axis), and the share of one example Downloads folder's files with known links (right axis), over time](docs/progress.svg)
+![Links one node holds (left axis), and the share of one example Downloads folder's files with known links (right axis), over time](docs/progress.svg?v=18)
 <!-- progress:end -->
 
 ## Limits
