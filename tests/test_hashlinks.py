@@ -2957,3 +2957,34 @@ def test_brave_key_file_is_found_in_the_config_folder_without_settings(home, tmp
     (tmp_path / "config" / "hashlinks").mkdir(parents=True)
     (tmp_path / "config" / "hashlinks" / "brave-key.json").write_text(json.dumps({"key": "from-config"}))
     assert names.BraveAPI()._key == "from-config"
+
+
+def test_result_pages_on_different_sites_are_read_at_once_but_one_site_one_at_a_time():
+    assert hl.site_of("https://gist.github.com/x") == "github.com"
+    assert hl.site_of("https://www.example.co.uk/a") == "example.co.uk"
+    assert hl.site_of("https://archive.org/details/x") == "archive.org"
+    lock = threading.Lock()
+    busy, most, at_once = {}, {}, [0, 0]
+
+    def read(url, name):
+        site = hl.site_of(url)
+        with lock:
+            busy[site] = busy.get(site, 0) + 1
+            most[site] = max(most.get(site, 0), busy[site])
+            at_once[0] += 1
+            at_once[1] = max(at_once[1], at_once[0])
+        time.sleep(0.05)
+        with lock:
+            busy[site] -= 1
+            at_once[0] -= 1
+        if "broken" in url:
+            raise OSError("no")
+        return [url + "/Tool.zip"]
+
+    urls = [f"https://{h}/{i}" for i in range(3) for h in ("a.com", "www.a.com", "b.org", "c.net", "d.io")]
+    urls.append("https://e.dev/broken")
+    got = hl.read_pages(urls, "Tool.zip", read)
+    assert [u for u, _ in got] == urls  # the order given
+    assert got[-1] == ("https://e.dev/broken", None)
+    assert max(most.values()) == 1  # never two requests to one site at a time
+    assert 1 < at_once[1] <= hl.PAGE_SITES

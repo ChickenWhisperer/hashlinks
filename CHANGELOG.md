@@ -59,6 +59,9 @@
   words, not only the exact name, since the Archive's search doesn't read
   the names of files inside items. Files are still only kept when their
   SHA-1 matches.
+- `--by-name` reads result pages from different sites at the same time, up
+  to four at once, so searches that give many pages finish sooner. Pages on
+  one site are still read one after another.
 - `brave-api` reads the key from `~/.config/hashlinks/brave-key.json`
   when no setting names one, so a new terminal needs nothing set.
 - `archive-search` says why it found nothing: no items mention the name,

@@ -331,7 +331,9 @@ how many searches Brave says the key has left this month.
 Every result that ends in the file's name, and every link on the first few
 result pages that ends in the name, names it in its query
 (`download.php?file=NAME`) or shows the name as its text, is downloaded and
-compared with your copy. A wrong size stops the download at once. GitHub
+compared with your copy. A wrong size stops the download at once. Result
+pages from different sites are read at the same time, up to four at once,
+but never two from one site. GitHub
 release pages load their file lists afterwards, so those lists are read too,
 and a name like `Flash-CHIP-master.zip` (what GitHub calls the zip it makes
 of a repository) is tried as that repository's zip whenever a result is on

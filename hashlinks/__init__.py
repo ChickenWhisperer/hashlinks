@@ -18,6 +18,7 @@ Standard library only. Python 3.10+.
 
 import argparse
 import asyncio
+import concurrent.futures
 import glob
 import hashlib
 import html.parser
@@ -2186,6 +2187,7 @@ def found_inside(files, inside):
 
 SITE_GAP = 10  # seconds between two name searches on the same site
 NAME_PAGES = 5  # result pages read for links to the file, per search
+PAGE_SITES = 4  # result pages read at once, each from a different site
 MAX_PAGE = 2 << 20
 
 _PERSONAL = re.compile(
@@ -2353,14 +2355,42 @@ def name_candidates(results, name, read_page=links_on_page, log=None, pages=None
         for c in github_archives(u, name):
             if c not in out:
                 out.append(c)
-    for u in [u for u in results if u not in direct][: pages or NAME_PAGES]:
-        got = read_page(u, name)
+    to_read = [u for u in results if u not in direct][: pages or NAME_PAGES]
+    for u, got in read_pages(to_read, name, read_page):
         if log is not None:
             log.append((u, got))
         for c in got or []:
             if c not in out:
                 out.append(c)
     return out
+
+
+def read_pages(urls, name, read_page=links_on_page):
+    """Each page's links to the file, in the order given. Pages on different sites are read at the
+    same time, up to PAGE_SITES at once; pages on one site are read one after another, so no site
+    gets more than one request from hashlinks at a time. A page that can't be read gives None."""
+    by_site = {}
+    for u in urls:
+        by_site.setdefault(site_of(u), []).append(u)
+
+    def read_site(site_urls):
+        got = {}
+        for u in site_urls:
+            try:
+                got[u] = read_page(u, name)
+            except Exception:
+                got[u] = None
+        return got
+
+    got = {}
+    if len(by_site) <= 1:
+        for site_urls in by_site.values():
+            got.update(read_site(site_urls))
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(PAGE_SITES, len(by_site))) as pool:
+            for done in pool.map(read_site, by_site.values()):
+                got.update(done)
+    return [(u, got[u]) for u in urls]
 
 
 class SiteClock:
