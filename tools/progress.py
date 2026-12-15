@@ -56,6 +56,15 @@ def thin(points):
     return [points[round(i * step)] for i in range(MOST)]
 
 
+def at(points, moments):
+    """The latest measurement at or before each moment (the first one before any was taken)."""
+    out = []
+    for m in moments:
+        before = [v for t, v in points if t <= m]
+        out.append(before[-1] if before else points[0][1])
+    return out
+
+
 def labels(times):
     """Hours while the graph spans a couple of days, dates after that."""
     if not times:
@@ -65,16 +74,20 @@ def labels(times):
     return [t.strftime(fmt) for t in times]
 
 
-def chart(title, y_label, points, top=None):
+COLOR = "#1d4ed8"  # a dark blue that still shows on GitHub's dark background
+
+
+def chart(title, y_label, moments, points, top=None):
     if not points:
         return f"_{title}: no measurements yet._\n"
-    times = [t for t, _ in points]
-    values = [v for _, v in points]
-    xs = ", ".join(f'"{x}"' for x in labels(times))
+    values = at(points, moments)
+    xs = ", ".join(f'"{x}"' for x in labels(moments))
     hi = top if top is not None else max(10, int(max(values) * 1.2) + 1)
     vs = ", ".join(f"{v:g}" for v in values)
+    theme = '{"themeVariables": {"xyChart": {"plotColorPalette": "' + COLOR + '"}}}'
     return (
         "```mermaid\n"
+        f"%%{{init: {theme}}}%%\n"
         "xychart-beta\n"
         f'    title "{title}"\n'
         f"    x-axis [{xs}]\n"
@@ -85,18 +98,23 @@ def chart(title, y_label, points, top=None):
 
 
 def draw(rows):
-    links, share = [], []
+    links, share, times = [], [], []
     for r in rows:
         t = datetime.datetime.fromisoformat(r["time"])
         if r.get("links"):
             links.append((t, int(r["links"])))
+            times.append(t)
         if r.get("found") and r.get("files") and int(r["files"]):
             share.append((t, round(100 * int(r["found"]) / int(r["files"]), 1)))
+            times.append(t)
+    # Both graphs share one time axis, every moment either was measured at, so the same
+    # spot on each is the same moment; a count stays as it was until it's measured again.
+    moments = thin(sorted(set(times)))
     block = (
         f"{START}\n"
-        + chart("Links one node holds", "links", thin(links))
+        + chart("Links one node holds", "links", moments, links)
         + "\n"
-        + chart("Files with known links, in one example Downloads folder", "% of files", thin(share), top=100)
+        + chart("Files with known links, in one example Downloads folder", "% of files", moments, share, top=100)
         + f"{END}"
     )
     with open(README, encoding="utf-8") as f:

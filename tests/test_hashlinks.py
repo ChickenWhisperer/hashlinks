@@ -2989,6 +2989,15 @@ def test_progress_graphs_read_only_counts():
     )
     assert row == {"links": "1034", "found": "21", "files": "78"}
     t = datetime.datetime(2026, 12, 15, 5, 38, tzinfo=datetime.timezone.utc)
-    out = progress.chart("T", "% of files", [(t, 26.9), (t + datetime.timedelta(hours=3), 30.8)], top=100)
-    assert 'x-axis ["Dec 15 05:38", "Dec 15 08:38"]' in out and "line [26.9, 30.8]" in out
+    later, last = t + datetime.timedelta(hours=1), t + datetime.timedelta(hours=3)
+    out = progress.chart("T", "% of files", [t, later, last], [(t, 26.9), (last, 30.8)], top=100)
+    assert 'x-axis ["Dec 15 05:38", "Dec 15 06:38", "Dec 15 08:38"]' in out
+    assert "line [26.9, 26.9, 30.8]" in out and "plotColorPalette" in out
     assert len(progress.thin(list(range(100)))) == progress.MOST
+
+
+def test_brave_searches_left_come_from_the_longest_window():
+    assert names.brave_left("1, 1999") == 1999
+    assert names.brave_left("1999, 0", "2000;w=2592000, 1;w=1") == 1999
+    assert names.brave_left("0, 1954", "1;w=1, 2000;w=2592000") == 1954
+    assert names.brave_left(None) is None and names.brave_left("") is None

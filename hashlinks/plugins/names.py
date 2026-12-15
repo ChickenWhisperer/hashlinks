@@ -362,6 +362,19 @@ def brave_key():
     return key.strip(), expires
 
 
+def brave_left(remaining, policy=None):
+    """Searches left in the longest window Brave reports (the month). X-RateLimit-Remaining lists
+    one number per window, like "1, 1999"; X-RateLimit-Policy says which window each is, like
+    "1;w=1, 2000;w=2592000". Without a policy the last number is taken, as Brave's docs show."""
+    left = [int(n) for n in re.findall(r"\d+", remaining or "")]
+    if not left:
+        return None
+    windows = [int(w) for w in re.findall(r"w=(\d+)", policy or "")]
+    if len(windows) == len(left):
+        return left[windows.index(max(windows))]
+    return left[-1]
+
+
 BRAVE_KEEP = 30 * 86400  # how long a Brave search's results are kept, so a name isn't searched again
 
 
@@ -457,9 +470,11 @@ class BraveAPI(NamePlugin):
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 data = json.loads(resp.read(4 << 20).decode("utf-8"))
-                left = re.findall(r"\d+", resp.headers.get("X-RateLimit-Remaining") or "")
-                if left:
-                    self.left = int(left[-1])  # "per second, per month"
+                left = brave_left(resp.headers.get("X-RateLimit-Remaining"), resp.headers.get("X-RateLimit-Policy"))
+                if left is not None:
+                    self.left = left
+                    if left == 0:  # the rest of the run would only be turned away
+                        self.stopped = "Brave says the key has no searches left this month"
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
                 self.stopped = f"Brave turned the key down (HTTP {e.code})"

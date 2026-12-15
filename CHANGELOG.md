@@ -54,6 +54,9 @@
 - `brave-api` searches for the name without quotes, so pages that mention
   the file only in pieces or in a link are found too. Searches kept from
   before this change are asked again once.
+- `brave-api` reads how many searches the key has left from the window
+  Brave labels as the longest, and stops asking for the rest of the run once
+  Brave says none are left.
 - `searxng` and `brave-api` open every result again: the check that left
   out results which didn't seem to mention the file was skipping real
   download pages. Brave searches kept from earlier runs have their skipped
@@ -65,6 +68,7 @@
 - The README has two line graphs: how many links one node holds, and how
   much of one example Downloads folder has known links. `tools/progress.py`
   adds a measurement (counts only) to `docs/progress.csv` and redraws them.
+  Both share one time axis and draw their line in dark blue.
 - `--by-name` reads result pages from different sites at the same time, up
   to four at once, so searches that give many pages finish sooner. Pages on
   one site are still read one after another.
