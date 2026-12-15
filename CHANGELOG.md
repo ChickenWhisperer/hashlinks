@@ -12,8 +12,7 @@
 - `searxng`: engines that show another engine's results (Startpage shows
   Google's; Yahoo and DuckDuckGo show Bing's) share that engine's turn and
   take turns among themselves, so each site gets fewer searches and the
-  engine behind them no more. Yahoo is on by default; DuckDuckGo is off,
-  since it so often refuses SearXNG.
+  engine behind them no more.
 - The Nix package comes with SearXNG. When `HASHLINKS_SEARXNG` isn't set,
   `--use searxng` starts one on this computer at the first search (after
   you've typed y), listening only to this computer, with its add-ons off so
@@ -31,6 +30,16 @@
   A copy of a file found under another name counts as found.
 - `--by-name` says how many result pages opened, and `--verbose` lists each
   search's results, which pages opened and why each link didn't match.
+- `searxng` respects robots.txt: before the first search it reads each
+  engine's robots.txt and leaves out any that asks programs to stay off its
+  search page. Google and Bing do; DuckDuckGo's script-free version doesn't,
+  so it's the only default engine now, asked at most once every 30 seconds.
+- New `brave-api` name search plugin: Brave's search API, which is made for
+  programs, with your own key (`HASHLINKS_BRAVE_KEY` or
+  `HASHLINKS_BRAVE_KEY_FILE`). The key goes only to Brave and is never
+  printed or shared.
+- Name search plugins can ask for a longer wait between searches with
+  `gap(site)`.
 - `searxng`: results that don't mention the file aren't opened, so pages
   about something else don't see your address, and an engine that sends
   only such results three searches in a row is left out.

@@ -281,25 +281,41 @@ plain to search for are left out, and the list says which. The search sites
 see the names and your computer's address, so it refuses to run with
 `--tor` rather than look private when it isn't. Nodes never see names.
 
-Each site is asked at most once every 10 seconds. With several, hashlinks
-takes turns: if Google was just asked, the next search goes to Bing
-straight away. So the more engines, the faster it goes.
+##### Which search engines
 
-Some engines show another engine's results: Startpage shows Google's, and
-Yahoo and DuckDuckGo show Bing's. These share one turn with that engine and
-take turns among themselves, so Google is still asked at most once every
-10 seconds, while Google and Startpage each get a search every 20. Adding
-such an engine makes it easier on each site, not harder on the engine
-behind them. When an engine refuses a search, the line for that search says
-why in plain words. One that's blocking this computer or wants fewer
-searches is left out for the rest of the run at once, since SearXNG itself
-won't ask it again for an hour or more; one that refuses for another reason
-is left out after three in a row. A result that doesn't mention the file
-(in its address, title or text) isn't opened, since some engines answer
-searches they don't trust with popular pages about something else; an
-engine that sends only those three searches in a row is left out too. `HASHLINKS_SEARXNG_ENGINES` picks the engines (default
-google, startpage, bing, yahoo, brave, mojeek, qwant; DuckDuckGo is left
-out because it so often refuses SearXNG).
+SearXNG fetches search engines' result pages the way a program does, so
+hashlinks only uses engines that allow that. Before the first search it reads
+each engine's robots.txt and leaves out any that asks programs to stay off its
+search page, and says so. Bing and Google ask programs to stay off /search;
+DuckDuckGo's script-free version (html.duckduckgo.com) allows it, so it's the
+default engine. `HASHLINKS_SEARXNG_ENGINES` picks others (google, startpage,
+bing, yahoo, brave, mojeek, qwant), and each is checked the same way.
+
+Each site is asked at most once every 10 seconds, and DuckDuckGo, which
+blocks for hours when asked too often, once every 30. With several engines,
+hashlinks takes turns, so the more engines, the faster it goes. Engines that
+show another engine's results (Startpage shows Google's; Yahoo shows Bing's)
+share that engine's turn, so adding one makes it easier on each site, not
+harder on the engine behind them.
+
+When an engine refuses a search, the line for that search says why in plain
+words. One that's blocking this computer or wants fewer searches is left out
+for the rest of the run at once, since SearXNG itself won't ask it again for
+an hour or more; one that refuses for another reason is left out after three
+in a row. A result that doesn't mention the file (in its address, title or
+text) isn't opened, since some engines answer searches they don't trust with
+popular pages about something else; an engine that sends only those three
+searches in a row is left out too.
+
+Search APIs are made for programs, so they're the cleaner way. `brave-api`
+uses Brave's, with a key from your own Brave Search API account:
+
+    export HASHLINKS_BRAVE_KEY_FILE=~/.config/hashlinks/brave-key  # a file holding only the key
+    hashlinks lookup ~/Downloads --by-name --use brave-api --use searxng --use archive-search
+
+`HASHLINKS_BRAVE_KEY` works too, though a key typed in a shell can end up in
+its history. The key goes only to Brave's API, with each search, and is never
+printed, stored or shared with nodes.
 
 Every result that ends in the file's name, and every link on the first few
 result pages that ends in the name, names it in its query

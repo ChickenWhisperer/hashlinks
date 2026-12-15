@@ -694,6 +694,10 @@ class NamePlugin(Plugin):
         """Results of the last search on this site that were about something else, so weren't opened."""
         return []
 
+    def gap(self, site):
+        """Seconds to wait between two searches on this site, when it wants more than SITE_GAP."""
+        return None
+
     def search(self, site, name, size, hashes):
         """Addresses that may serve this file: the file itself, or pages that may link to it.
 
@@ -1684,6 +1688,74 @@ def get_json(url, timeout=60):
         return json.loads(resp.read().decode("utf-8"))
 
 
+# ---------------------------------------------------------------- robots.txt
+
+ROBOTS_MAX = 500 << 10  # bytes of a robots.txt that are read (RFC 9309 asks for at least 500 KiB)
+
+
+def robots_rules(text, agent="hashlinks"):
+    """The (allow, path pattern) rules that a robots.txt gives this program: those of a group that
+    names it, otherwise those of the group for *."""
+    groups, agents, rules, in_rules = [], [], [], False
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        key, value = key.strip().lower(), value.strip()
+        if key == "user-agent":
+            if in_rules:
+                groups.append((agents, rules))
+                agents, rules, in_rules = [], [], False
+            agents.append(value.lower())
+        elif key in ("allow", "disallow") and agents:
+            in_rules = True
+            if value:  # an empty Disallow allows everything
+                rules.append((key == "allow", value))
+    if agents:
+        groups.append((agents, rules))
+    mine = [r for a, rs in groups if agent.lower() in a for r in rs]
+    if mine or any(agent.lower() in a for a, _ in groups):
+        return mine
+    return [r for a, rs in groups if "*" in a for r in rs]
+
+
+def _robots_match(pattern, path):
+    """Does this robots.txt path pattern (with * and a closing $) match the start of this path?"""
+    end = pattern.endswith("$")
+    regex = ".*".join(re.escape(part) for part in pattern.rstrip("$").split("*"))
+    return re.match(regex + ("$" if end else ""), path) is not None
+
+
+def robots_allow(rules, url):
+    """May a program fetch this address, by these rules? The longest matching rule wins, and Allow
+    wins a tie, as RFC 9309 says."""
+    parts = urllib.parse.urlsplit(url)
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    best = None
+    for allow, pattern in rules:
+        if _robots_match(pattern, path):
+            if best is None or len(pattern) > len(best[1]) or (len(pattern) == len(best[1]) and allow):
+                best = (allow, pattern)
+    return True if best is None else best[0]
+
+
+def robots_allows(url, timeout=20):
+    """Does the site's robots.txt let programs fetch this address? A robots.txt that isn't there
+    (4xx) allows everything; one that can't be read for any other reason allows nothing."""
+    parts = urllib.parse.urlsplit(url)
+    where = f"{parts.scheme}://{parts.netloc}/robots.txt"
+    req = urllib.request.Request(where, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            text = resp.read(ROBOTS_MAX).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return 400 <= e.code < 500
+    except Exception:
+        return False
+    return robots_allow(robots_rules(text), url)
+
+
 # ---------------------------------------------------------------- command line
 
 
@@ -2292,8 +2364,8 @@ class SiteClock:
     def wait(self, site):
         return max(0.0, self.next.get(site, 0.0) - time.monotonic())
 
-    def used(self, site):
-        self.next[site] = time.monotonic() + self.gap
+    def used(self, site, at_least=None):
+        self.next[site] = time.monotonic() + max(self.gap, at_least or 0)
 
 
 def confirm_names(to_send, skipped, recipients, ask=input):
@@ -2386,7 +2458,7 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
             p, site = min((ps for ps in sites if ps not in tried), key=lambda ps: clock.wait(ps[1]))
             tried.add((p, site))
             await asyncio.sleep(clock.wait(site))
-            clock.used(site)
+            clock.used(site, call_plugin(p, "gap", site))
             searches += 1
             results = await loop.run_in_executor(None, plugin_urls, p, "search", site, name, size, hashes)
             results = [u for u in results if downloadable(u) and not link_problem(u, args.allow_private)]

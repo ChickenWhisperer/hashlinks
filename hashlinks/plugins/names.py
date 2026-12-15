@@ -13,16 +13,33 @@ import socket
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 
-from hashlinks import NamePlugin, get_json, is_hex
+from hashlinks import USER_AGENT, NamePlugin, get_json, is_hex, robots_allows
 
-DEFAULT_ENGINES = "google,startpage,bing,yahoo,brave,mojeek,qwant"
+# DuckDuckGo's html version is the one search page among these whose robots.txt lets programs in.
+DEFAULT_ENGINES = "duckduckgo"
+
+# The page SearXNG asks for each engine's results, to check its robots.txt before any name is sent.
+SEARCH_PAGES = {
+    "google": "https://www.google.com/wml/search?q=name",
+    "startpage": "https://www.startpage.com/sp/search",
+    "bing": "https://www.bing.com/search?q=name",
+    "yahoo": "https://search.yahoo.com/search?p=name",
+    "duckduckgo": "https://html.duckduckgo.com/html/",
+    "brave": "https://search.brave.com/search?q=name",
+    "mojeek": "https://www.mojeek.com/search?q=name",
+    "qwant": "https://api.qwant.com/v3/search/web?q=name",
+}
+# Engines that want fewer searches than one every 10 seconds; DuckDuckGo blocks for hours.
+SLOWER = {"duckduckgo": 30}
 
 # Engines that show another engine's results. They share that engine's turn and take turns among
 # themselves, so adding one spreads the searches thinner over each site instead of asking the
 # search engine behind them more often.
-RESULTS_FROM = {"startpage": "google", "yahoo": "bing", "duckduckgo": "bing", "swisscows": "bing"}
+RESULTS_FROM = {"startpage": "google", "yahoo": "bing", "swisscows": "bing"}
 SHOWN = {
     "google": "Google",
     "startpage": "Startpage",
@@ -113,6 +130,7 @@ class SearXNG(NamePlugin):
         self.said = {}  # site -> why its engine gave no results last time, if it said
         self.asked = 0
         self.failed = {}
+        self.checked = False  # each engine's robots.txt is read at the first search
         self.junk = {}  # engine -> searches in a row whose results were all about something else
         self.skipped = {}  # site -> its last search's results that didn't mention the name
 
@@ -120,6 +138,27 @@ class SearXNG(NamePlugin):
         # one site per engine behind the results, each with its own 10-second clock;
         # a site whose engines all keep refusing is left alone for the rest of the run
         return [g for g, es in self.groups.items() if any(self.strikes.get(e, 0) < STRIKES for e in es)]
+
+    def gap(self, site):
+        return max((SLOWER.get(e, 0) for e in self.groups.get(site, [site])), default=0) or None
+
+    def check_robots(self, allows=None):
+        """Leave out every engine whose robots.txt asks programs not to fetch its search page."""
+        self.checked = True
+        allows = allows or robots_allows
+        for e in self.engines:
+            page = SEARCH_PAGES.get(e)
+            if not page:
+                why = "hashlinks doesn't know its search page, so it can't check its robots.txt"
+            elif not allows(page):
+                why = "its robots.txt asks programs not to use its search page"
+            else:
+                continue
+            self.strikes[e] = STRIKES
+            self.failed[e] = why
+            print(f"Left out {SHOWN.get(e, e)}: {why}.")
+        if not self.sites():
+            print("No search engine's robots.txt lets programs search it, so SearXNG searched nothing.")
 
     def note(self, site):
         """Why the last search on this site came back empty, when the engine said."""
@@ -182,6 +221,10 @@ class SearXNG(NamePlugin):
         return e
 
     def search(self, site, name, size, hashes):
+        if not self.checked:
+            self.check_robots()
+            if site not in self.sites():
+                return []
         if not self.base:
             try:
                 self.base = self.start_own()
@@ -290,6 +333,99 @@ def own_settings(engines, port):
     return json.dumps(settings, indent=2) + "\n"
 
 
+def brave_base():
+    return os.environ.get("HASHLINKS_BRAVE_BASE", "https://api.search.brave.com").rstrip("/")
+
+
+def brave_key():
+    """The Brave Search API key, from HASHLINKS_BRAVE_KEY or the file HASHLINKS_BRAVE_KEY_FILE names."""
+    key = os.environ.get("HASHLINKS_BRAVE_KEY") or ""
+    where = os.environ.get("HASHLINKS_BRAVE_KEY_FILE")
+    if not key and where:
+        with open(os.path.expanduser(where)) as f:
+            key = f.read()
+    return key.strip()
+
+
+class BraveAPI(NamePlugin):
+    name = "brave-api"
+    description = (
+        "searches for file names with Brave's search API, which is made for programs "
+        "(set HASHLINKS_BRAVE_KEY, or HASHLINKS_BRAVE_KEY_FILE, to your key; it goes only to Brave)"
+    )
+
+    def __init__(self):
+        try:
+            self._key = brave_key()
+        except OSError as e:
+            raise RuntimeError(f"couldn't read the key file in HASHLINKS_BRAVE_KEY_FILE ({e.strerror})") from None
+        if not self._key:
+            raise RuntimeError("set HASHLINKS_BRAVE_KEY, or HASHLINKS_BRAVE_KEY_FILE, to your Brave Search API key")
+        self.asked = 0
+        self.stopped = None
+        self.said = None
+        self.skipped = []
+
+    def __repr__(self):  # never shows the key
+        return "BraveAPI()"
+
+    def sites(self):
+        return [] if self.stopped else ["brave-api"]
+
+    def recipients(self):
+        return [f"Brave's search API ({brave_base()}), with your key"]
+
+    def note(self, site):
+        said, self.said = self.said, None
+        return said
+
+    def unrelated(self, site):
+        skipped, self.skipped = self.skipped, []
+        return skipped
+
+    def search(self, site, name, size, hashes):
+        if self.stopped:
+            return []
+        self.asked += 1
+        params = urllib.parse.urlencode({"q": f'"{name}"', "count": 20})
+        req = urllib.request.Request(
+            f"{brave_base()}/res/v1/web/search?{params}",
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json", "X-Subscription-Token": self._key},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read(4 << 20).decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                self.stopped = f"Brave turned the key down (HTTP {e.code})"
+            elif e.code == 429:
+                self.said = "Brave says the key has used up its searches for now (HTTP 429)"
+                return []
+            else:
+                self.said = f"Brave's API answered with an error (HTTP {e.code})"
+                return []
+            self.said = self.stopped + ", so it's left out for the rest of this run"
+            return []
+        except Exception as e:
+            self.said = f"Brave's API couldn't be reached ({type(e).__name__})"
+            return []
+        out, unrelated = [], []
+        web = data.get("web") if isinstance(data, dict) else None
+        for r in (web.get("results") or []) if isinstance(web, dict) else []:
+            u = r.get("url") if isinstance(r, dict) else None
+            if not isinstance(u, str) or u in out or u in unrelated:
+                continue
+            text = " ".join(str(r.get(k) or "") for k in ("url", "title", "description"))
+            (out if about(name, text) else unrelated).append(u)
+        self.skipped = unrelated
+        return out
+
+    def summary(self):
+        if not self.asked:
+            return None
+        return f"{self.name}: {self.asked} search(es)" + (f"; {self.stopped}" if self.stopped else "")
+
+
 def ia_base():
     return os.environ.get("HASHLINKS_IA_BASE", "https://archive.org").rstrip("/")
 
@@ -349,4 +485,4 @@ class ArchiveSearch(NamePlugin):
         return line + (f"; {self.stopped}" if self.stopped else "")
 
 
-PLUGINS = [SearXNG, ArchiveSearch]
+PLUGINS = [SearXNG, BraveAPI, ArchiveSearch]

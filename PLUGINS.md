@@ -17,7 +17,8 @@ address it returns is downloaded and compared before anything is shared.
 warning shown before anything is sent; if the plugin passes names on to
 other services, name those too. `note(site)` can say why the last search
 on a site gave nothing, and `unrelated(site)` can list results it left out
-as being about something else, for `--verbose`. `hashlinks/plugins/names.py`
+as being about something else, for `--verbose`, and `gap(site)` can ask for
+more than 10 seconds between two searches on a site. `hashlinks/plugins/names.py`
 has two examples.
 
 The plugins that come with hashlinks are in `hashlinks/plugins/` and make

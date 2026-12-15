@@ -30,6 +30,12 @@ def no_published_nodes(monkeypatch):
     monkeypatch.setenv("HASHLINKS_NODES_FILE", os.devnull)  # never join the real network in tests
 
 
+@pytest.fixture(autouse=True)
+def robots_allow_searches(monkeypatch):
+    # tests never read real sites' robots.txt; the ones that check it set their own answers
+    monkeypatch.setattr(names, "robots_allows", lambda url: True)
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HASHLINKS_HOME", str(tmp_path / "home"))
@@ -947,6 +953,7 @@ def test_builtin_plugins_load():
         "commons": "import",
         "wikimedia": "lookup",
         "searxng": "name",
+        "brave-api": "name",
         "archive-search": "name",
         "checksums": "import",
         "packages": "import",
@@ -2300,13 +2307,14 @@ def test_searxng_asks_one_engine_at_a_time(monkeypatch):
 
     with JSONServer(respond) as s:
         monkeypatch.setenv("HASHLINKS_SEARXNG", s.url.rsplit("/api", 1)[0])
-        assert "duckduckgo" not in names.SearXNG().groups["bing"]  # left out unless asked for
+        assert names.SearXNG().engines == ["duckduckgo"]  # the one whose robots.txt lets programs search
         monkeypatch.setenv("HASHLINKS_SEARXNG_ENGINES", "google, duckduckgo")
         sx = names.SearXNG()
-        assert sx.sites() == ["google", "bing"]  # DuckDuckGo shows Bing's results, so it takes Bing's turn
-        got = sx.search("bing", "Tool.zip", 1, {"sha256": "ab" * 32})
+        assert sx.sites() == ["google", "duckduckgo"]
+        assert sx.gap("duckduckgo") == 30 and sx.gap("google") is None  # DuckDuckGo blocks for hours
+        got = sx.search("duckduckgo", "Tool.zip", 1, {"sha256": "ab" * 32})
         assert got == ["https://a.example/Tool.zip", "https://b.example/page"]
-        assert sx.unrelated("bing") == ["https://c.example/cars"]  # doesn't mention the file, so isn't opened
+        assert sx.unrelated("duckduckgo") == ["https://c.example/cars"]  # doesn't mention the file, not opened
         q = urllib.parse.parse_qs(urllib.parse.urlparse(s.requests[0]).query)
         assert q["q"] == ['"Tool.zip"'] and q["engines"] == ["duckduckgo"] and q["format"] == ["json"]
         assert "ab" * 32 not in s.requests[0]  # hashes never go along with the name
@@ -2343,7 +2351,7 @@ def test_searxng_starts_its_own_when_none_is_given(tmp_path, monkeypatch):
     sx = names.SearXNG()
     try:
         assert not sx.own and "runs on this computer only while hashlinks does" in sx.recipients()[0]
-        got = sx.search("google", "Tool.zip", 1, {})  # started at the first search, after the yes
+        got = sx.search("duckduckgo", "Tool.zip", 1, {})  # started at the first search, after the yes
         assert sx.own and sx.base.startswith("http://127.0.0.1:")
         assert len(got) == 1 and got[0].startswith("https://example.com/")
     finally:
@@ -2541,6 +2549,7 @@ def test_searxng_spreads_searches_over_engines_that_share_results(monkeypatch):
 
     with JSONServer(respond) as s:
         monkeypatch.setenv("HASHLINKS_SEARXNG", s.url.rsplit("/api", 1)[0])
+        monkeypatch.setenv("HASHLINKS_SEARXNG_ENGINES", "google,startpage,bing,yahoo,brave,mojeek,qwant")
         sx = names.SearXNG()
         assert sx.sites() == ["google", "bing", "brave", "mojeek", "qwant"]
         assert sx.recipients() == [
@@ -2717,3 +2726,100 @@ def test_searxng_skips_results_about_something_else_and_stops_asking_an_engine_t
             why = sx.note("bing")
             assert why.startswith("all 10 result(s) were about something else")
         assert "Bing (Microsoft) did that 3 searches in a row" in why and sx.sites() == ["mojeek"]
+
+
+def test_robots_txt_rules():
+    text = """User-agent: Twitterbot
+Disallow:
+
+User-agent: *
+Disallow: /search
+Allow: /search/about
+Disallow: /*?
+Allow: /?*
+Disallow: /end$
+
+User-agent: ia_archiver
+Disallow: /
+"""
+    rules = hl.robots_rules(text)
+    assert not hl.robots_allow(rules, "https://www.bing.com/search?q=name")
+    assert hl.robots_allow(rules, "https://www.bing.com/search/about")  # the longer rule wins
+    assert not hl.robots_allow(rules, "https://x.example/page?q=1")
+    assert hl.robots_allow(rules, "https://x.example/?q=1")  # Allow wins a tie
+    assert not hl.robots_allow(rules, "https://x.example/end") and hl.robots_allow(rules, "https://x.example/end/no")
+    assert hl.robots_allow(hl.robots_rules(text, "twitterbot"), "https://x.example/search")
+    assert not hl.robots_allow(hl.robots_rules(text, "ia_archiver"), "https://x.example/")
+    assert hl.robots_allow(hl.robots_rules("User-agent: *\nAllow: /\n"), "https://html.duckduckgo.com/html/")
+    assert hl.robots_allow([], "https://anything.example/")
+
+
+def test_searxng_leaves_out_engines_whose_robots_txt_says_no(monkeypatch, capsys):
+    monkeypatch.setenv("HASHLINKS_SEARXNG", "http://127.0.0.1:9")
+    monkeypatch.setenv("HASHLINKS_SEARXNG_ENGINES", "bing,duckduckgo,newengine")
+    sx = names.SearXNG()
+    asked = []
+    sx.check_robots(allows=lambda url: asked.append(url) or "duckduckgo" in url)
+    out = capsys.readouterr().out
+    assert asked == ["https://www.bing.com/search?q=name", "https://html.duckduckgo.com/html/"]
+    assert "Left out Bing (Microsoft): its robots.txt asks programs not to use its search page." in out
+    assert "Left out newengine: hashlinks doesn't know its search page" in out
+    assert sx.sites() == ["duckduckgo"]
+
+
+def test_brave_api_uses_the_key_and_never_shows_it(monkeypatch, capsys):
+    key = "secret-brave-key-1234567890"
+    seen = []
+
+    class Brave(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("X-Subscription-Token")))
+            if self.headers.get("X-Subscription-Token") != key:
+                self.send_response(401)
+                self.end_headers()
+                return
+            body = {
+                "web": {
+                    "results": [
+                        {"url": "https://a.example/Tool.zip", "title": "Tool.zip"},
+                        {"url": "https://b.example/tool", "title": "Get Tool", "description": "Tool.zip here"},
+                        {"url": "https://c.example/cars", "title": "Cars"},
+                    ]
+                }
+            }
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Brave)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("HASHLINKS_BRAVE_BASE", f"http://127.0.0.1:{srv.server_address[1]}")
+        monkeypatch.delenv("HASHLINKS_BRAVE_KEY", raising=False)
+        monkeypatch.delenv("HASHLINKS_BRAVE_KEY_FILE", raising=False)
+        with pytest.raises(RuntimeError, match="HASHLINKS_BRAVE_KEY"):
+            names.BraveAPI()
+        monkeypatch.setenv("HASHLINKS_BRAVE_KEY", key)
+        b = names.BraveAPI()
+        assert b.search("brave-api", "Tool.zip", 1, {"sha256": "ab" * 32}) == [
+            "https://a.example/Tool.zip",
+            "https://b.example/tool",
+        ]
+        assert b.unrelated("brave-api") == ["https://c.example/cars"]
+        path, sent = seen[0]
+        assert sent == key and key not in path and "ab" * 32 not in path
+        assert urllib.parse.parse_qs(urllib.parse.urlparse(path).query)["q"] == ['"Tool.zip"']
+        monkeypatch.setenv("HASHLINKS_BRAVE_KEY", "wrong-key")
+        bad = names.BraveAPI()
+        assert bad.search("brave-api", "Tool.zip", 1, {}) == []
+        why = bad.note("brave-api")
+        assert "turned the key down (HTTP 401)" in why and bad.sites() == []
+        shown = " ".join([repr(b), str(b.recipients()), str(b.summary()), why, capsys.readouterr().out])
+        assert key not in shown and "wrong-key" not in shown
+    finally:
+        srv.shutdown()
