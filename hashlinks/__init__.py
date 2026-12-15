@@ -465,12 +465,20 @@ def is_packed(path):
 
 
 def archive_members(f):
-    """(name, size, open) for each file in a zip or tar archive read from the open file f."""
+    """(name, size, open) for each file in a zip or tar archive read from the open file f.
+
+    Made for archives anyone could have made to cause trouble: a zip that lists more than
+    MAX_MEMBERS files is refused before its list is read, and a tar is read no further than
+    MAX_MEMBERS entries or MAX_UNPACKED bytes, since passing over a file in a .tar.gz means
+    unpacking it. Whoever reads a file stops at its listed size (see hash_members, check_member)."""
     import tarfile
     import zipfile
 
     f.seek(0)
     if zipfile.is_zipfile(f):
+        end = zipfile._EndRecData(f)  # the archive's own count of its files, read before the list
+        if end and end[zipfile._ECD_ENTRIES_TOTAL] > MAX_MEMBERS:
+            raise ValueError(f"it lists more than {MAX_MEMBERS} files")
         f.seek(0)
         z = zipfile.ZipFile(f)
         for info in z.infolist():
@@ -482,8 +490,14 @@ def archive_members(f):
         t = tarfile.open(fileobj=f)
     except tarfile.TarError:
         return
-    for m in t:
-        if m.isfile():
+    seen = passed = 0
+    while seen < MAX_MEMBERS and passed <= MAX_UNPACKED:
+        m = t.next()
+        if m is None:
+            return
+        seen += 1
+        passed += m.size
+        if m.isfile() and passed <= MAX_UNPACKED:
             yield m.name, m.size, lambda m=m: t.extractfile(m)
 
 
@@ -492,19 +506,22 @@ def hash_members(path):
     out, total = {}, 0
     with open(path, "rb") as f:
         for name, size, opener in archive_members(f):
-            if len(out) >= MAX_MEMBERS or total + size > MAX_UNPACKED:
+            if total + size > MAX_UNPACKED:
                 break
             if not size:
                 continue
             a, b, n = hashlib.sha256(), hashlib.sha1(), 0
-            with opener() as src:
-                while n <= size:
-                    chunk = src.read(1 << 20)
-                    if not chunk:
-                        break
-                    a.update(chunk)
-                    b.update(chunk)
-                    n += len(chunk)
+            try:
+                with opener() as src:
+                    while n <= size:
+                        chunk = src.read(1 << 20)
+                        if not chunk:
+                            break
+                        a.update(chunk)
+                        b.update(chunk)
+                        n += len(chunk)
+            except Exception:  # a damaged file in the archive: leave it out
+                continue
             total += n
             if n == size:
                 out[name] = ({"sha256": a.hexdigest(), "sha1": b.hexdigest()}, size)

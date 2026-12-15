@@ -2447,3 +2447,39 @@ def test_find_by_name_tries_archives_first_and_skips_what_they_hold(home, web, t
     assert [n for _s, n, _t in TwoEngines.calls] == ["Tool_v1.2.zip"]  # the .efi's name was never sent
     assert found[todo[0][0]] == [hl.member_url(base + "/Tool_v1.2.zip", "fw/CapsuleApp.efi")]
     assert "Found 2 of 2 file(s) by name" in out and "1 of them were in archives it found" in out
+
+
+def test_archives_made_to_cause_trouble_are_cut_short(tmp_path, monkeypatch):
+    import io
+    import tarfile
+    import zipfile
+
+    monkeypatch.setattr(hl, "MAX_MEMBERS", 5)
+    monkeypatch.setattr(hl, "MAX_UNPACKED", 1 << 20)
+    many = tmp_path / "many.zip"
+    with zipfile.ZipFile(many, "w") as z:
+        for i in range(6):
+            z.writestr(f"f{i}.txt", "x")
+    with pytest.raises(ValueError, match="more than 5 files"):
+        hl.hash_members(str(many))
+    # a small .tar.gz that unpacks to far more than the limit: reading stops at the limit
+    big = tmp_path / "big.tar.gz"
+    with tarfile.open(big, "w:gz") as t:
+        for i in range(3):
+            info = tarfile.TarInfo(f"zeros{i}")
+            info.size = 1 << 20
+            t.addfile(info, io.BytesIO(bytes(info.size)))
+        info = tarfile.TarInfo("small.txt")
+        info.size = 5
+        t.addfile(info, io.BytesIO(b"small"))
+    assert os.path.getsize(big) < 20_000
+    assert list(hl.hash_members(str(big))) == ["zeros0"]
+    # a zip whose file says it's small but unpacks bigger is caught by its own size check
+    bomb = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(bomb, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("a.bin", bytes(1 << 20))
+    raw = bytearray(bomb.read_bytes())
+    for at in (22, raw.rfind(b"PK\x01\x02") + 24):  # the size in the file's header and in the list
+        raw[at : at + 4] = (10).to_bytes(4, "little")
+    bomb.write_bytes(bytes(raw))
+    assert hl.hash_members(str(bomb)) == {}
