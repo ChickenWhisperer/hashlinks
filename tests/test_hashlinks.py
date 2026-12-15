@@ -2213,6 +2213,9 @@ class TwoEngines(hl.NamePlugin):
         TwoEngines.calls.append((site, name, time.monotonic()))
         return TwoEngines.answers.get((site, name), [])
 
+    def query_urls(self, site):
+        return [f"https://{site}.example/?q=x"]
+
 
 def test_find_by_name_takes_turns_between_sites(home, web, tmp_path, capsys):
     base, root = web
@@ -2385,6 +2388,32 @@ def test_archive_search_keeps_only_matching_sha1(monkeypatch):
         ia = names.ArchiveSearch()
         assert ia.search("archive.org", "Tool.zip", 1, {"sha1": sha1}) == [f"{base}/download/item1/sub/Tool%20v2.zip"]
         assert ia.summary() == "archive-search: found 1 of 1 file(s) searched for"
+
+
+def test_archive_search_says_when_it_finds_nothing_or_is_turned_away(monkeypatch):
+    answers = []
+
+    def fake_get_json(url, timeout=60):
+        what = answers.pop(0)
+        if isinstance(what, Exception):
+            raise what
+        return what
+
+    monkeypatch.setattr(names, "get_json", fake_get_json)
+    ia = names.ArchiveSearch()
+    answers.append({"responseHeader": {"status": 0}, "response": {"numFound": 0, "docs": []}})
+    assert ia.search("archive.org", "Tool.zip", 1, {"sha1": "cd" * 20}) == []
+    assert "no items whose title or description mentions" in ia.note("archive.org")
+    urls = ia.query_urls("archive.org")
+    assert "advancedsearch.php" in urls[0] and "/search?query=%22Tool.zip%22" in urls[1]
+    answers.append(ValueError("a web page, not JSON"))
+    assert ia.search("archive.org", "Tool.zip", 1, {}) == []
+    assert "blocking searches from this computer" in ia.note("archive.org") and ia.sites() == []
+    ia = names.ArchiveSearch()
+    answers.append(urllib.error.HTTPError("u", 429, "Too Many Requests", {}, None))
+    ia.search("archive.org", "Tool.zip", 1, {})
+    assert "turning this computer's searches away for now (HTTP 429)" in ia.note("archive.org")
+    assert "(HTTP 429)" in ia.summary()
 
 
 def make_pack(root, name="pack.zip"):
@@ -2701,6 +2730,7 @@ def test_find_by_name_counts_a_renamed_copy_and_shows_results_when_asked(home, w
     assert f"      {base}/Tool.apk  (the file itself)" in out
     assert f"      {base}/missing.html  (couldn't be opened)" in out
     assert f"      tried {base}/Tool.apk: matches" in out
+    assert "      asked https://google.example/?q=x" in out
 
 
 def test_searxng_skips_results_about_something_else_and_stops_asking_an_engine_that_sends_only_those(
@@ -2814,7 +2844,8 @@ def test_brave_api_uses_the_key_and_never_shows_it(home, monkeypatch, capsys):
         assert b.unrelated("brave-api") == ["https://c.example/cars"]
         path, sent = seen[0]
         assert sent == key and key not in path and "ab" * 32 not in path
-        assert urllib.parse.parse_qs(urllib.parse.urlparse(path).query)["q"] == ['"Tool.zip"']
+        assert urllib.parse.parse_qs(urllib.parse.urlparse(path).query)["q"] == ["Tool.zip"]
+        assert all(key not in u for u in b.query_urls("brave-api"))
         assert "1 search(es); Brave says the key has 1999 left this month" in b.summary()
         # a name searched in the last 30 days isn't searched again, even in a later run
         again = names.BraveAPI()

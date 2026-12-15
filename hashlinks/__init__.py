@@ -698,6 +698,10 @@ class NamePlugin(Plugin):
         """Seconds to wait between two searches on this site, when it wants more than SITE_GAP."""
         return None
 
+    def query_urls(self, site):
+        """Lines naming the address the last search on this site used, for --verbose. Never a key."""
+        return []
+
     # A search that costs something (an API with a monthly allowance) sets last_resort, so it's
     # only asked once the free sites have found nothing, and pages, so every result it gives is read.
     last_resort = False
@@ -2505,6 +2509,8 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
                     f"{len(cands)} link(s) to the file, {len(good)} match"
                 )
             if verbose:
+                for line in call_plugin(p, "query_urls", site) or []:
+                    print(f"      asked {line}")
                 read = dict(pages)
                 for u in results:
                     if same_name(u, name):

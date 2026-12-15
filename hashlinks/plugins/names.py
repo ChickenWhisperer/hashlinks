@@ -34,6 +34,17 @@ SEARCH_PAGES = {
     "mojeek": "https://www.mojeek.com/search?q=name",
     "qwant": "https://api.qwant.com/v3/search/web?q=name",
 }
+# The same search on each engine's own site, for --verbose, to try in a browser.
+BY_HAND = {
+    "google": "https://www.google.com/search?q=",
+    "startpage": "https://www.startpage.com/do/search?q=",
+    "bing": "https://www.bing.com/search?q=",
+    "yahoo": "https://search.yahoo.com/search?p=",
+    "duckduckgo": "https://duckduckgo.com/?q=",
+    "brave": "https://search.brave.com/search?q=",
+    "mojeek": "https://www.mojeek.com/search?q=",
+    "qwant": "https://www.qwant.com/?q=",
+}
 # Engines that want fewer searches than one every 10 seconds; DuckDuckGo blocks for hours.
 SLOWER = {"duckduckgo": 30}
 
@@ -134,6 +145,7 @@ class SearXNG(NamePlugin):
         self.checked = False  # each engine's robots.txt is read at the first search
         self.junk = {}  # engine -> searches in a row whose results were all about something else
         self.skipped = {}  # site -> its last search's results that didn't mention the name
+        self.urls = {}  # site -> the addresses its last search used, for --verbose
 
     def sites(self):
         # one site per engine behind the results, each with its own 10-second clock;
@@ -241,8 +253,13 @@ class SearXNG(NamePlugin):
         engine = self.engine_for(site)
         self.used[site] = engine
         params = {"q": f'"{name}"', "format": "json", "engines": engine}
+        url = f"{self.base}/search?{urllib.parse.urlencode(params)}"
+        self.urls[site] = [url + "  (your SearXNG, while hashlinks runs)"]
+        if engine in BY_HAND:
+            hand = BY_HAND[engine] + urllib.parse.quote_plus(params["q"])
+            self.urls[site].append(f"{hand}  (the same search on {SHOWN.get(engine, engine)}'s own site)")
         try:
-            data = get_json(f"{self.base}/search?{urllib.parse.urlencode(params)}", timeout=30)
+            data = get_json(url, timeout=30)
         except Exception as e:
             self.failed[engine] = str(e)
             self.said[site] = f"your SearXNG didn't answer: {e}"
@@ -288,6 +305,9 @@ class SearXNG(NamePlugin):
     def unrelated(self, site):
         """The last search's results on this site that didn't mention the name, so weren't opened."""
         return self.skipped.pop(site, [])
+
+    def query_urls(self, site):
+        return self.urls.pop(site, [])
 
     def summary(self):
         if not self.asked:
@@ -392,6 +412,7 @@ class BraveAPI(NamePlugin):
         self.stopped = None
         self.said = None
         self.skipped = []
+        self.urls = []
         self.left = None  # searches Brave says the key has left this month
         self.kept = os.path.join(data_dir(), "brave-searches.json")
 
@@ -431,10 +452,23 @@ class BraveAPI(NamePlugin):
             json.dump(kept, f)
         os.replace(tmp, self.kept)
 
+    def query_urls(self, site):
+        urls, self.urls = self.urls, []
+        return urls
+
     def search(self, site, name, size, hashes):
         if self.stopped:
             return []
-        done = self.load().get(name.lower())
+        # Without quotes, Brave also finds pages that only name the file in a link or in pieces
+        # (a repository page for Flash-CHIP-master.zip), and about() keeps those that mention it.
+        query = name
+        params = urllib.parse.urlencode({"q": query, "count": 20})
+        url = f"{brave_base()}/res/v1/web/search?{params}"
+        self.urls = [
+            url + "  (Brave's API; the key goes in a header, not in the address)",
+            f"{BY_HAND['brave']}{urllib.parse.quote_plus(query)}  (about the same search on Brave's own site)",
+        ]
+        done = self.load().get("web:" + query.lower())
         if done:
             # searched within the last 30 days: its results are read again without spending a search
             self.reused += 1
@@ -442,9 +476,8 @@ class BraveAPI(NamePlugin):
             self.skipped = list(done.get("unrelated") or [])
             return list(done.get("results") or [])
         self.asked += 1
-        params = urllib.parse.urlencode({"q": f'"{name}"', "count": 20})
         req = urllib.request.Request(
-            f"{brave_base()}/res/v1/web/search?{params}",
+            url,
             headers={"User-Agent": USER_AGENT, "Accept": "application/json", "X-Subscription-Token": self._key},
         )
         try:
@@ -478,8 +511,10 @@ class BraveAPI(NamePlugin):
             text = " ".join(str(r.get(k) or "") for k in ("url", "title", "description"))
             (out if about(name, text) else unrelated).append(u)
         self.skipped = unrelated
+        if not out and not unrelated:
+            self.said = "Brave found no pages for this name"
         try:
-            self.keep(name, out, unrelated)
+            self.keep("web:" + query.lower(), out, unrelated)
         except OSError:
             pass
         return out
@@ -509,34 +544,77 @@ class ArchiveSearch(NamePlugin):
     def __init__(self):
         self.asked = self.found = 0
         self.stopped = None
+        self.said = None
+        self.urls = []
 
     def sites(self):
-        return ["archive.org"]
+        return [] if self.stopped else ["archive.org"]
 
     def recipients(self):
         return [f"the Internet Archive's search ({ia_base()})"]
+
+    def note(self, site):
+        said, self.said = self.said, None
+        return said
+
+    def query_urls(self, site):
+        urls, self.urls = self.urls, []
+        return urls
+
+    def stop(self, why):
+        self.stopped = why
+        self.said = why + ", so it's left out for the rest of this run"
+        return []
 
     def search(self, site, name, size, hashes):
         if self.stopped:
             return []
         self.asked += 1
         base = ia_base()
-        params = [("q", f'"{name}"'), ("fl[]", "identifier"), ("rows", "5"), ("output", "json")]
+        query = f'"{name}"'
+        params = [("q", query), ("fl[]", "identifier"), ("rows", "5"), ("output", "json")]
+        url = f"{base}/advancedsearch.php?{urllib.parse.urlencode(params)}"
+        self.urls = [
+            url,
+            f"{base}/search?query={urllib.parse.quote_plus(query)}  (the same search on the Archive's own site)",
+        ]
         try:
-            data = get_json(f"{base}/advancedsearch.php?{urllib.parse.urlencode(params)}", timeout=30)
+            data = get_json(url, timeout=30)
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 429, 503):
+                return self.stop(f"the Archive is turning this computer's searches away for now (HTTP {e.code})")
+            return self.stop(f"the Archive's search answered with an error (HTTP {e.code})")
+        except ValueError:
+            # a page (a block, a wait page) came back where the search's JSON should be
+            return self.stop(
+                "the Archive answered with a web page instead of search results, "
+                "which usually means it's blocking searches from this computer for now"
+            )
         except Exception as e:
-            self.stopped = f"its search couldn't be reached ({e})"
+            return self.stop(f"the Archive's search couldn't be reached ({type(e).__name__})")
+        if not isinstance(data, dict) or data.get("error") or not isinstance(data.get("response"), dict):
+            why = data.get("error") if isinstance(data, dict) else None
+            why = str(why)[:100] if why else "an answer it doesn't usually give"
+            return self.stop(f"the Archive's search didn't give results ({why})")
+        status = (data.get("responseHeader") or {}).get("status") if isinstance(data.get("responseHeader"), dict) else 0
+        if status not in (0, None):
+            return self.stop(f"the Archive's search reported a problem (status {status})")
+        response = data["response"]
+        docs = response.get("docs") or []
+        if not docs:
+            self.said = "the Archive has no items whose title or description mentions this name"
             return []
-        docs = ((data.get("response") or {}).get("docs") or []) if isinstance(data, dict) else []
         want = (hashes.get("sha1") or "").lower()
-        out = []
+        out, looked, unread = [], 0, 0
         for doc in docs:
             ident = doc.get("identifier") if isinstance(doc, dict) else None
             if not isinstance(ident, str) or "/" in ident or not ident:
                 continue
+            looked += 1
             try:
                 files = get_json(f"{base}/metadata/{urllib.parse.quote(ident)}/files", timeout=30)
             except Exception:
+                unread += 1
                 continue
             for f in (files.get("result") or []) if isinstance(files, dict) else []:
                 fname, sha1 = f.get("name"), (f.get("sha1") or "").lower()
@@ -544,6 +622,10 @@ class ArchiveSearch(NamePlugin):
                     continue
                 if sha1 == want or (not want and os.path.basename(fname).lower() == name.lower()):
                     out.append(f"{base}/download/{urllib.parse.quote(ident)}/{urllib.parse.quote(fname)}")
+        if not out:
+            self.said = f"looked in {looked} item(s) the search found, and none holds your file"
+            if unread:
+                self.said += f" ({unread} couldn't be read)"
         self.found += bool(out)
         return out
 

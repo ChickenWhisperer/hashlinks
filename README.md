@@ -338,9 +338,11 @@ search at all. `archive-search` keeps only Internet Archive files whose
 published SHA-1 matches yours, so it rarely downloads a wrong file.
 
 A file that's a copy of one already found under another name (an `.apk`
-renamed to `.zip`, say) counts as found too. Add `--verbose` to see each
-search's result addresses, which pages opened, and why each link tried
-didn't match.
+renamed to `.zip`, say) counts as found too. Add `--verbose` to see the
+address each search used (and the same search on the site's own page, to
+try in a browser), each search's result addresses, which pages opened, and
+why each link tried didn't match. A Brave address shown this way never has
+your key in it; the key goes in a header.
 
 #### Files that came out of an archive
 

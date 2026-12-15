@@ -48,6 +48,17 @@
   read). Name search plugins' summaries are printed at the end of the run.
 - Name search plugins can ask for a longer wait between searches with
   `gap(site)`.
+- `--verbose` shows the address each name search used, and the same search
+  on the site's own page to try in a browser (`query_urls(site)` for
+  plugins). Brave's never shows the key.
+- `brave-api` searches for the name without quotes, so pages that mention
+  the file only in pieces or in a link are found too; results that don't
+  mention it are still left unopened. Searches kept from before this change
+  are asked again once.
+- `archive-search` says why it found nothing: no items mention the name,
+  the items it found don't hold your file, or the Archive turned the search
+  away (a block page, HTTP 403, 429 or 503), in which case it's left out
+  for the rest of the run.
 - `searxng`: results that don't mention the file aren't opened, so pages
   about something else don't see your address, and an engine that sends
   only such results three searches in a row is left out.
