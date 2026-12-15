@@ -38,38 +38,43 @@
 <path class="axis" d="M80,70 V330 H680 V70"/>
 <text class="links" transform="translate(18,200.0) rotate(-90)" text-anchor="middle">links</text>
 <text class="share" transform="translate(746,200.0) rotate(90)" text-anchor="middle">% of files with known links</text>
-<line class="axis" x1="131.4" x2="131.4" y1="330" y2="336"/>
-<text x="131.4" y="352" text-anchor="middle">12:00</text>
-<text x="131.4" y="370" text-anchor="middle">Dec 14</text>
-<line class="axis" x1="217.9" x2="217.9" y1="330" y2="336"/>
-<text x="217.9" y="352" text-anchor="middle">15:00</text>
-<line class="axis" x1="304.3" x2="304.3" y1="330" y2="336"/>
-<text x="304.3" y="352" text-anchor="middle">18:00</text>
-<line class="axis" x1="390.8" x2="390.8" y1="330" y2="336"/>
-<text x="390.8" y="352" text-anchor="middle">21:00</text>
-<line class="axis" x1="477.3" x2="477.3" y1="330" y2="336"/>
-<text x="477.3" y="352" text-anchor="middle">00:00</text>
-<text x="477.3" y="370" text-anchor="middle">Dec 15</text>
-<line class="axis" x1="563.7" x2="563.7" y1="330" y2="336"/>
-<text x="563.7" y="352" text-anchor="middle">03:00</text>
-<line class="axis" x1="650.2" x2="650.2" y1="330" y2="336"/>
-<text x="650.2" y="352" text-anchor="middle">06:00</text>
+<line class="axis" x1="113.7" x2="113.7" y1="330" y2="336"/>
+<text x="113.7" y="352" text-anchor="middle">12:00</text>
+<text x="113.7" y="370" text-anchor="middle">Dec 14</text>
+<line class="axis" x1="226.9" x2="226.9" y1="330" y2="336"/>
+<text x="226.9" y="352" text-anchor="middle">18:00</text>
+<line class="axis" x1="340.2" x2="340.2" y1="330" y2="336"/>
+<text x="340.2" y="352" text-anchor="middle">00:00</text>
+<text x="340.2" y="370" text-anchor="middle">Dec 15</text>
+<line class="axis" x1="453.5" x2="453.5" y1="330" y2="336"/>
+<text x="453.5" y="352" text-anchor="middle">06:00</text>
+<line class="axis" x1="566.7" x2="566.7" y1="330" y2="336"/>
+<text x="566.7" y="352" text-anchor="middle">12:00</text>
+<line class="axis" x1="680.0" x2="680.0" y1="330" y2="336"/>
+<text x="680.0" y="352" text-anchor="middle">18:00</text>
 <text x="680" y="392" text-anchor="end">time (UTC)</text>
-<path class="share max" d="M80,83.5 H531.1 V83.5 H591.1 V83.3 H639.6 V83.3 H670.4 V83.3 H680"/>
+<path class="share max" d="M80,83.5 H375.4 V83.5 H414.8 V83.3 H446.5 V83.3 H466.7 V83.3 H680"/>
 <text class="share" x="674" y="75.3" text-anchor="end">theoretical maximum (94.9%)</text>
-<path class="links line" d="M80.0,329.8 L115.5,327.7 L131.9,320.4 L479.7,298.5 L680.0,185.1"/>
+<path class="links line" d="M80.0,329.8 L103.3,327.7 L114.0,320.4 L341.8,298.5 L473.0,185.1 L566.7,183.3 L585.6,181.5 L604.5,181.5 L623.4,181.5 L642.2,181.5 L661.1,181.5 L680.0,181.5"/>
 <circle class="links" cx="80.0" cy="329.8" r="4"/>
-<circle class="links" cx="115.5" cy="327.7" r="4"/>
-<circle class="links" cx="131.9" cy="320.4" r="4"/>
-<circle class="links" cx="479.7" cy="298.5" r="4"/>
-<circle class="links" cx="680.0" cy="185.1" r="4"/>
-<path class="share line" d="M111.2,330.0 L509.9,326.6 L531.1,259.0 L591.1,260.1 L639.6,260.1 L670.4,226.8"/>
-<circle class="share" cx="111.2" cy="330.0" r="4"/>
-<circle class="share" cx="509.9" cy="326.6" r="4"/>
-<circle class="share" cx="531.1" cy="259.0" r="4"/>
-<circle class="share" cx="591.1" cy="260.1" r="4"/>
-<circle class="share" cx="639.6" cy="260.1" r="4"/>
-<circle class="share" cx="670.4" cy="226.8" r="4"/>
+<circle class="links" cx="103.3" cy="327.7" r="4"/>
+<circle class="links" cx="114.0" cy="320.4" r="4"/>
+<circle class="links" cx="341.8" cy="298.5" r="4"/>
+<circle class="links" cx="473.0" cy="185.1" r="4"/>
+<circle class="links" cx="566.7" cy="183.3" r="4"/>
+<circle class="links" cx="585.6" cy="181.5" r="4"/>
+<circle class="links" cx="604.5" cy="181.5" r="4"/>
+<circle class="links" cx="623.4" cy="181.5" r="4"/>
+<circle class="links" cx="642.2" cy="181.5" r="4"/>
+<circle class="links" cx="661.1" cy="181.5" r="4"/>
+<circle class="links" cx="680.0" cy="181.5" r="4"/>
+<path class="share line" d="M100.5,330.0 L361.6,326.6 L375.4,259.0 L414.8,260.1 L446.5,260.1 L466.7,226.8"/>
+<circle class="share" cx="100.5" cy="330.0" r="4"/>
+<circle class="share" cx="361.6" cy="326.6" r="4"/>
+<circle class="share" cx="375.4" cy="259.0" r="4"/>
+<circle class="share" cx="414.8" cy="260.1" r="4"/>
+<circle class="share" cx="446.5" cy="260.1" r="4"/>
+<circle class="share" cx="466.7" cy="226.8" r="4"/>
 <line class="links line" x1="80" x2="104" y1="46" y2="46"/>
 <text class="links" x="110" y="50">links one node holds</text>
 <line class="share line" x1="400" x2="424" y1="46" y2="46"/>
