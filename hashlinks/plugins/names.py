@@ -567,6 +567,15 @@ def archive_items_in(urls, most=5):
     return out[:most]
 
 
+def item_page(url):
+    """The Archive item page a file in that item is listed on (archive.org/details/ITEM), or None."""
+    p = urllib.parse.urlsplit(url)
+    if (p.hostname or "").lower() not in ("archive.org", "www.archive.org"):
+        return None
+    m = ITEM_PAGE.match(p.path)
+    return f"https://archive.org/details/{m.group(1)}" if m else None
+
+
 def items_holding(urls, name, hashes):
     """Files with the file's SHA-1 in the Archive items that search results point to. A result page
     like archive.org/details/manuallib-id-2716598 doesn't link to its files by name, so its file list

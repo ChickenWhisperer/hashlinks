@@ -1273,6 +1273,13 @@ def _clean_via(v):
     return v if isinstance(v, str) and re.fullmatch(r"[a-z0-9-]{1,20}", v) else None
 
 
+def _clean_page(v):
+    """The web page a link was found on, if it's one that could be shared."""
+    if not isinstance(v, str) or urllib.parse.urlsplit(v).scheme.lower() not in ("http", "https"):
+        return None
+    return None if link_problem(v) else v
+
+
 class Node:
     """One member of the shared table.
 
@@ -1495,6 +1502,7 @@ class Node:
             checked = min(float(checked), now) if isinstance(checked, (int, float)) else None
             size = link.get("size") if isinstance(link.get("size"), int) and link["size"] >= 0 else None
             via = _clean_via(link.get("via"))
+            page = _clean_page(link.get("page"))
             old = rec.get(url)
             if old:
                 old["seen"] = max(old["seen"], seen)
@@ -1502,8 +1510,12 @@ class Node:
                     old["checked"] = checked
                 old["size"] = old["size"] if old["size"] is not None else size
                 old["via"] = old["via"] or via
+                if page and not old.get("page"):
+                    old["page"] = page
             else:
                 rec[url] = {"seen": seen, "checked": checked, "size": size, "via": via}
+                if page:
+                    rec[url]["page"] = page
             taken += 1
         if len(rec) > MAX_LINKS_PER_HASH:  # keep the most recently confirmed links
             rec = dict(sorted(rec.items(), key=lambda kv: kv[1]["seen"], reverse=True)[:MAX_LINKS_PER_HASH])
@@ -1651,6 +1663,7 @@ class Node:
                                 "checked": None,
                                 "size": None,
                                 "via": None,
+                                "page": None,
                                 "holders": 0,
                             }
                             old = links[url]
@@ -1662,6 +1675,7 @@ class Node:
                         if old["size"] is None and isinstance(link.get("size"), int):
                             old["size"] = link["size"]
                         old["via"] = old["via"] or _clean_via(link.get("via"))
+                        old["page"] = old["page"] or _clean_page(link.get("page"))
         alive = sorted(shortlist.values(), key=lambda c: distance(c.id, target))[:K]
         return alive, list(links.values())
 
@@ -2264,6 +2278,7 @@ async def cmd_lookup(args):
     nameless = []  # files nothing was found for, for --by-name
     inside = {}  # sha256 -> links into archives found in this run
     node = await client_node(args, db)
+    out = JsonLines(getattr(args, "json", None))
     for i, target in enumerate(targets, 1):
         if len(targets) > 1:
             progress(i, len(targets), "looking up file", keep=False)
@@ -2288,6 +2303,7 @@ async def cmd_lookup(args):
             nameless.append((path, hashes, size))
         if not links and target in from_folders:
             unknown += 1
+            out.write(path or target, hashes, size, [], "hash")
             continue
         clear_progress()
         print(f"{path or target}")
@@ -2308,6 +2324,7 @@ async def cmd_lookup(args):
             await index_archive(node, path, links, inside, db=db, archive_hash=hashes.get("sha256"))
         if not links:
             print("  no known links")
+            out.write(path or target, hashes, size, [], "hash")
             continue
         mark_standard_torrents(links, path, size)
         if args.seeders:
@@ -2319,8 +2336,11 @@ async def cmd_lookup(args):
                 extra.append(f"from {lk['via']}")
             note = f" ({lk['note']})" if lk.get("note") else ""
             print(f"  {show_link(lk['url'])}  [{', '.join(extra)}]{note}")
+            if lk.get("page"):
+                print(f"      found on {show_link(lk['page'])}")
         n, sites = safety_summary(links)
         print(f"  {n} checked link(s) on {sites} site(s)")
+        out.write(path or target, hashes, size, links, "hash")
     clear_progress()
     if looked > 1 or from_folders:
         hidden = f" (the {unknown} from folders without any aren't listed)" if unknown else ""
@@ -2331,13 +2351,57 @@ async def cmd_lookup(args):
             print(line)
     if shared:
         print(f"Shared {shared} link(s) the plugins found, so the next lookup finds them on the network.")
+    for path, hashes, size in nameless:
+        if hashes["sha256"] in inside:
+            out.write(path, hashes, size, inside[hashes["sha256"]], "inside")
     nameless = found_inside(nameless, inside)
     if args.by_name and nameless:
         namers = chosen_plugins(args.plugins, "name", args.use, args.skip)
         if not namers:
             print("\n--by-name needs a name search plugin; add --use searxng or --use archive-search.")
+            out.close()
             return
-        await find_by_name(node, db, namers, nameless, args, inside=inside)
+        report = {}
+        try:
+            await find_by_name(node, db, namers, nameless, args, inside=inside, report=report)
+        finally:
+            for path, hashes, size in nameless:
+                if path in report:
+                    out.write(path, hashes, size, report[path], "name")
+    out.close()
+    if out.path:
+        print(f"Wrote what was found to {out.path}.")
+
+
+class JsonLines:
+    """lookup --json: one JSON object per line, written as each file is done, so a run that's
+    stopped part way still leaves what it found. A file can get a second line later in the run
+    (found by name, or inside an archive); the last line for a path is the one to go by."""
+
+    LINK_FIELDS = ("url", "checked", "seen", "size", "via", "page", "holders", "note", "hash")
+
+    def __init__(self, path):
+        self.path = path
+        self.f = open(path, "w", encoding="utf-8") if path else None
+
+    def write(self, path, hashes, size, links, how):
+        if not self.f:
+            return
+        rec = {
+            "path": os.path.abspath(path) if os.path.exists(path) else path,
+            "sha256": hashes.get("sha256"),
+            "sha1": hashes.get("sha1"),
+            "size": size,
+            "found_by": how if links else None,
+            "links": [{k: lk.get(k) for k in self.LINK_FIELDS if lk.get(k) is not None} for lk in links],
+        }
+        self.f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        self.f.flush()
+
+    def close(self):
+        if self.f:
+            self.f.close()
+            self.f = None
 
 
 def found_inside(files, inside):
@@ -2529,26 +2593,34 @@ def raw_address(url):
     return url
 
 
-def name_candidates(results, name, read_page=links_on_page, log=None, pages=None):
+def name_candidates(results, name, read_page=links_on_page, log=None, pages=None, origin=None):
     """From a search's results, the addresses to try: results that are the file itself, then links
     to the file on the first few result pages. log, if given, gets (page, links found or None)
-    for each page read."""
+    for each page read. origin, if given, gets the page each address was found on, for the
+    addresses that came from a page rather than being a result themselves."""
+    origin = {} if origin is None else origin
     direct = [u for u in results if same_name(u, name)]
     out = []
     for u in direct:
-        if raw_address(u) not in out:
-            out.append(raw_address(u))
+        raw = raw_address(u)
+        if raw not in out:
+            out.append(raw)
+            if raw != u:
+                origin.setdefault(raw, u)  # the code host's page that shows the file
     for u in results:
         for c in github_archives(u, name):
             if c not in out:
                 out.append(c)
+                origin.setdefault(c, u)
     to_read = [u for u in results if u not in direct][: pages or NAME_PAGES]
     for u, got in read_pages(to_read, name, read_page):
         if log is not None:
             log.append((u, got))
         for c in got or []:
-            if raw_address(c) not in out:
-                out.append(raw_address(c))
+            raw = raw_address(c)
+            if raw not in out:
+                out.append(raw)
+                origin.setdefault(raw, u)
     return out
 
 
@@ -2636,7 +2708,7 @@ def confirm_names(to_send, skipped, recipients, ask=input, own=()):
     return answer.strip().lower() == "y"
 
 
-async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, inside=None):
+async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, inside=None, report=None):
     """Search for files by name, check every hit against the file, and share the ones that match.
     files is [(path, hashes, size)]. Returns {path: [matching urls]}."""
     clock = clock or SiteClock()
@@ -2712,6 +2784,7 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
             results = await loop.run_in_executor(None, plugin_urls, p, "search", site, name, size, hashes)
             results = [u for u in results if downloadable(u) and not link_problem(u, args.allow_private)]
             pages = []
+            origin = {}
             try:
                 if getattr(p, "results_are_files", False):
                     # the plugin already matched these to the file by hash, whatever they're called there
@@ -2721,7 +2794,7 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
 
                     held = await loop.run_in_executor(None, items_holding, results, name, hashes)
                     cands = await loop.run_in_executor(
-                        None, name_candidates, results, name, links_on_page, pages, getattr(p, "pages", None)
+                        None, name_candidates, results, name, links_on_page, pages, getattr(p, "pages", None), origin
                     )
                     cands = held + [u for u in cands if u not in held]
             except Exception as e:  # one bad page shouldn't end the whole search
@@ -2773,7 +2846,14 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
             if good:
                 now = time.time()
                 found[path] = good
-                links = [{"url": u, "checked": now, "size": size, "via": p.name} for u in good]
+                from hashlinks.plugins.names import item_page
+
+                links = [
+                    {"url": u, "checked": now, "size": size, "via": p.name, "page": origin.get(u) or item_page(u)}
+                    for u in good
+                ]
+                if report is not None:
+                    report[path] = links
                 await node.announce("sha256:" + hashes["sha256"], links)
                 for u in good:
                     print(f"  found {u}")
@@ -3740,6 +3820,12 @@ def main(argv=None):
         action="store_true",
         help="with --by-name, also search for files that look like your own work (sliced print jobs, "
         "CAD exports, names like BASE.stl), which are skipped by default",
+    )
+    p.add_argument(
+        "--json",
+        metavar="FILE",
+        help="also write what was found to FILE as JSON lines, one per file, for other programs "
+        "(see 'Using the results in other programs' in the README)",
     )
     p.add_argument(
         "-v",

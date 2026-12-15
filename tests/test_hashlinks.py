@@ -3369,3 +3369,80 @@ def test_an_archive_shared_lately_isnt_shared_again(home, tmp_path, capsys):
     inside = {}
     assert run(hl.index_archive(FakeNode(), str(z), links, inside, db=db, archive_hash="ab")) == 0
     assert len(sent) == 2 and len(inside) == 2 and "were shared on" in capsys.readouterr().out
+
+
+def test_links_keep_the_page_they_were_found_on():
+    node = hl.Node(allow_private=False)
+    node.accept(H, [{"url": "https://a.example/f.pdf", "page": "https://a.example/manuals/f"}])
+    node.accept(H, [{"url": "https://a.example/g.pdf", "page": "javascript:alert(1)"}])
+    node.accept(H, [{"url": "https://a.example/h.pdf", "page": "https://a.example/p?token=secret"}])
+    got = {lk["url"]: lk.get("page") for lk in node.links_for(H)}
+    assert got == {
+        "https://a.example/f.pdf": "https://a.example/manuals/f",
+        "https://a.example/g.pdf": None,
+        "https://a.example/h.pdf": None,
+    }
+    # a later store without a page doesn't wipe the one already known
+    node.accept(H, [{"url": "https://a.example/f.pdf"}])
+    assert node.links_for(H)[0]["page"] == "https://a.example/manuals/f"
+
+
+def test_name_candidates_say_which_page_each_link_was_on():
+    pages = {"https://forum.example/thread/9": ["https://files.example/dl/tl074.pdf"]}
+    origin = {}
+    got = hl.name_candidates(
+        [
+            "https://cdn.example/tl074.pdf",
+            "https://github.com/o/r/blob/main/tl074.pdf",
+            "https://forum.example/thread/9",
+        ],
+        "tl074.pdf",
+        read_page=lambda u, n: pages.get(u, []),
+        origin=origin,
+    )
+    assert got == [
+        "https://cdn.example/tl074.pdf",
+        "https://raw.githubusercontent.com/o/r/main/tl074.pdf",
+        "https://files.example/dl/tl074.pdf",
+    ]
+    assert origin == {
+        "https://raw.githubusercontent.com/o/r/main/tl074.pdf": "https://github.com/o/r/blob/main/tl074.pdf",
+        "https://files.example/dl/tl074.pdf": "https://forum.example/thread/9",
+    }
+
+
+def test_archive_item_page():
+    assert names.item_page("https://archive.org/download/manuallib-id-2716598/2716598.pdf") == (
+        "https://archive.org/details/manuallib-id-2716598"
+    )
+    assert names.item_page("https://example.com/download/x/y.pdf") is None
+
+
+def test_lookup_json_lines(tmp_path):
+    out = hl.JsonLines(str(tmp_path / "found.jsonl"))
+    f = tmp_path / "a.bin"
+    f.write_bytes(b"x")
+    hashes = {"sha256": "ab" * 32, "sha1": "cd" * 20}
+    out.write(str(f), hashes, 1, [], "hash")
+    out.write(
+        str(f),
+        hashes,
+        1,
+        [{"url": "https://a.example/a.bin", "checked": 5.0, "via": "brave-api", "page": "https://a.example/", "x": 1}],
+        "name",
+    )
+    out.close()
+    lines = [json.loads(line) for line in (tmp_path / "found.jsonl").read_text().splitlines()]
+    assert lines[0] == {
+        "path": str(f),
+        "sha256": "ab" * 32,
+        "sha1": "cd" * 20,
+        "size": 1,
+        "found_by": None,
+        "links": [],
+    }
+    assert lines[1]["found_by"] == "name"
+    assert lines[1]["links"] == [
+        {"url": "https://a.example/a.bin", "checked": 5.0, "via": "brave-api", "page": "https://a.example/"}
+    ]
+    hl.JsonLines(None).write("x", hashes, 1, [], "hash")  # no --json: nothing is written

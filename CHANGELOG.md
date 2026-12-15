@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Links found by name keep the web page they were found on (`page`), and
+  nodes share it with the link. `lookup` shows it under the link as
+  `found on PAGE`.
+- `lookup --json FILE` writes what was found as JSON lines, one per file,
+  for other programs such as a file sorter.
+
 ## 0.5.0 (2026-12-15)
 
 - `--search-known` searches by name for files that already have links too,

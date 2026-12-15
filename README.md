@@ -380,6 +380,27 @@ the file up gets it from the network without asking that service again.
 The network slowly learns what people actually look for. `--no-share`
 turns that off.
 
+#### Using the results in other programs
+
+`lookup --json FILE` also writes what it found to FILE, one JSON object per
+line, as each file is done:
+
+    {"path": "/home/me/Downloads/tl074.pdf", "sha256": "...", "sha1": "...",
+     "size": 182044, "found_by": "name",
+     "links": [{"url": "https://archive.org/download/manuallib-id-2716598/2716598.pdf",
+                "checked": 1765843200.0, "via": "archive-search",
+                "page": "https://archive.org/details/manuallib-id-2716598"}]}
+
+`found_by` is `hash`, `name` (`--by-name`), `inside` (in an archive found
+in the same run) or null when nothing was found. A file can get a second
+line later in the run, when it's found by name; go by the last line for a
+path. In each link, `page` is the web page the link was found on, when it
+was found on one (a forum post, a GitHub file page, an Archive item); a
+sorter can read that page to tell what the file is. `via` is what found it,
+`checked` when it last matched your copy (Unix time), and `holders` how many
+nodes hold it. Fields that aren't known are left out. Nodes from before
+0.5.1 don't keep `page`.
+
 ### add and scan
 
 `add` downloads each http(s) link, checks it's an exact copy, and announces
