@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Files inside archives: when `lookup` finds where a `.zip` or `.tar`
+  archive can be downloaded, it hashes the files in your copy and shares
+  where each can be had, inside that archive. Files you unpacked from it are
+  then found too, in the same lookup and by everyone after. `check`,
+  `restore` and nodes' link checks download the archive and read the file
+  out of it. Nodes older than this release can't check such links and may
+  drop them, so update nodes first.
+- `--by-name` searches for archives first and skips files found inside
+  them, so fewer names are sent.
+
 - `held`: on a node, counts the files and links it holds and which sites
   they point at; `--list` prints them all.
 - Big imports and the daily re-share no longer lose links. A node takes 200

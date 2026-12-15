@@ -2330,3 +2330,120 @@ def test_archive_search_keeps_only_matching_sha1(monkeypatch):
         ia = names.ArchiveSearch()
         assert ia.search("archive.org", "Tool.zip", 1, {"sha1": sha1}) == [f"{base}/download/item1/sub/Tool%20v2.zip"]
         assert ia.summary() == "archive-search: found 1 of 1 file(s) searched for"
+
+
+def make_pack(root, name="pack.zip"):
+    """An archive with two files in it, written to root; returns {name in archive: bytes}."""
+    import io
+    import tarfile
+    import zipfile
+
+    files = {"fw/CapsuleApp.efi": b"capsule " * 300, "README.txt": b"read me first"}
+    if name.endswith(".zip"):
+        with zipfile.ZipFile(root / name, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("fw/", "")
+            for n, data in files.items():
+                z.writestr(n, data)
+    else:
+        with tarfile.open(root / name, "w:gz") as t:
+            for n, data in files.items():
+                info = tarfile.TarInfo(n)
+                info.size = len(data)
+                t.addfile(info, io.BytesIO(data))
+    return files
+
+
+@pytest.mark.parametrize("pack", ["pack.zip", "pack.tar.gz"])
+def test_links_to_files_inside_archives(web, pack, tmp_path):
+    import io
+
+    base, root = web
+    files = make_pack(root, pack)
+    data = files["fw/CapsuleApp.efi"]
+    want = {"sha256": hashlib.sha256(data).hexdigest(), "sha1": hashlib.sha1(data).hexdigest()}
+    url = hl.member_url(base + "/" + pack, "fw/CapsuleApp.efi")
+    assert hl.split_member(url) == (base + "/" + pack, "fw/CapsuleApp.efi")
+    assert hl.show_link(url) == f"fw/CapsuleApp.efi inside {base}/{pack}"
+    assert hl.split_member(base + "/file.bin#top") == (base + "/file.bin#top", None)
+    sink = io.BytesIO()
+    res = hl.check_link(url, want, len(data), sink=sink)
+    assert res.ok and sink.getvalue() == data
+    # the wrong file in it, a file that isn't there, and an archive too big to download
+    assert hl.check_link(hl.member_url(url, "README.txt"), want, len(data)).gone
+    assert hl.check_link(hl.member_url(url, "gone.efi"), want, len(data)).gone
+    assert not hl.check_link(url, want, len(data), max_bytes=10).checked
+    assert hl.still_there(url, len(data)) == (False, "still there")
+    assert hl.still_there(hl.member_url(base + "/nope.zip", "a"), 1)[0]
+    # ordinary archives' contents are read; an .apk is a zip too, but nobody unpacks one
+    assert hl.is_packed("x.ZIP") and hl.is_packed("a.tar.xz") and not hl.is_packed("Magisk.apk")
+    got = hl.hash_members(str(root / pack))
+    assert got["fw/CapsuleApp.efi"] == (want, len(data)) and set(got) == set(files)
+
+
+def test_lookup_shares_and_finds_files_inside_found_archives(home, web, tmp_path, capsys):
+    base, root = web
+    files = make_pack(root)
+    mine = tmp_path / "Downloads"
+    mine.mkdir()
+    # the unpacked file is looked up before the archive it came from
+    (mine / "CapsuleApp.efi").write_bytes(files["fw/CapsuleApp.efi"])
+    (mine / "zips").mkdir()
+    shutil.copy(root / "pack.zip", mine / "zips" / "pack.zip")
+    zsum = hl.file_hashes(str(root / "pack.zip"))[0]["sha256"]
+    efi = hashlib.sha256(files["fw/CapsuleApp.efi"]).hexdigest()
+
+    async def go():
+        nodes = await make_net(3)
+        try:
+            await nodes[0].announce("sha256:" + zsum, [{"url": base + "/pack.zip", "checked": time.time()}])
+            boot = f"127.0.0.1:{nodes[0].port}"
+            args = ["lookup", str(mine), "--bootstrap", boot, "--allow-private"]
+            await asyncio.get_running_loop().run_in_executor(None, hl.main, args)
+            return await nodes[1].lookup_file({"sha256": efi})
+        finally:
+            await stop_all(nodes)
+
+    links = run(go())
+    out = capsys.readouterr().out
+    assert "shared where to find the 2 file(s) inside it" in out
+    assert "Found 1 more file(s) inside archives this lookup found:" in out
+    assert f"fw/CapsuleApp.efi inside {base}/pack.zip" in out
+    assert [lk["url"] for lk in links] == [hl.member_url(base + "/pack.zip", "fw/CapsuleApp.efi")]
+    assert links[0]["checked"] and links[0]["via"] == "inside"
+
+
+def test_find_by_name_tries_archives_first_and_skips_what_they_hold(home, web, tmp_path, capsys):
+    base, root = web
+    files = make_pack(root, "Tool_v1.2.zip")
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    (mine / "CapsuleApp.efi").write_bytes(files["fw/CapsuleApp.efi"])
+    shutil.copy(root / "Tool_v1.2.zip", mine / "Tool_v1.2.zip")
+    todo = []
+    for n in ("CapsuleApp.efi", "Tool_v1.2.zip"):
+        p = str(mine / n)
+        h, size = hl.file_hashes(p)
+        todo.append((p, h, size))
+    TwoEngines.calls = []
+    TwoEngines.answers = {("google", "Tool_v1.2.zip"): [base + "/Tool_v1.2.zip"]}
+
+    class Args:
+        allow_private = True
+        max_check = 1 << 30
+
+    async def go():
+        nodes = await make_net(2)
+        client = hl.Node(allow_private=True)
+        try:
+            await hl.join(client, [("127.0.0.1", nodes[0].port)])
+            return await hl.find_by_name(
+                client, hl.LocalDB(), [TwoEngines()], todo, Args, clock=hl.SiteClock(0.1), ask=lambda q: "y"
+            )
+        finally:
+            await stop_all(nodes)
+
+    found = run(go())
+    out = capsys.readouterr().out
+    assert [n for _s, n, _t in TwoEngines.calls] == ["Tool_v1.2.zip"]  # the .efi's name was never sent
+    assert found[todo[0][0]] == [hl.member_url(base + "/Tool_v1.2.zip", "fw/CapsuleApp.efi")]
+    assert "Found 2 of 2 file(s) by name" in out and "1 of them were in archives it found" in out

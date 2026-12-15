@@ -270,6 +270,9 @@ class CheckResult:
 
 def still_there(url, size, timeout=30):
     """(gone, reason): a light check that a site still serves a file of this size, without downloading it."""
+    url, member = split_member(url)
+    if member is not None:
+        size = None  # the archive's size isn't the file's
     if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https") or is_onion(url):
         return False, "can't check this kind of link"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -320,6 +323,9 @@ def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30, sink=No
         return CheckResult(False, "can't check this kind of link by downloading", checked=False)
     if is_onion(url):
         return CheckResult(False, "onion links are never downloaded, so they stay unchecked", checked=False)
+    base, member = split_member(url)
+    if member is not None:
+        return check_member(base, member, want, want_size, max_bytes, timeout, sink)
     if want_size is not None and want_size > max_bytes:
         return CheckResult(False, "file is larger than the download limit", checked=False)
     # An empty ProxyHandler keeps downloads direct even if a proxy is set in the environment.
@@ -394,7 +400,7 @@ def spot_check(url, local, size, stamps, timeout=30, pieces=SPOT_PIECES, piece=S
     when a spot check can't tell and the file should be downloaded whole."""
     if not stamps or not (stamps.get("etag") or stamps.get("modified")) or size < SPOT_MIN:
         return None
-    if not downloadable(url):
+    if not downloadable(url) or split_member(url)[1]:
         return None
     starts = {0, size - piece} | {secrets.randbelow(size - piece) for _ in range(max(0, pieces - 2))}
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -423,6 +429,177 @@ def spot_check(url, local, size, stamps, timeout=30, pieces=SPOT_PIECES, piece=S
     except Exception:
         return None
     return CheckResult(True, "matches (spot-checked)", nbytes=got, stamps=stamps)
+
+
+# ---------------------------------------------------------------- files inside archives
+#
+# A file that came out of a .zip or .tar can be found again inside that archive. Its link is the
+# archive's own address with the file's place in it after "#inside=", which servers never see:
+# downloading the link gets the archive, and the file is read out of it.
+
+INSIDE = "inside="
+PACKED_ENDINGS = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2")
+MAX_MEMBERS = 5000  # files read out of one archive
+MAX_UNPACKED = 4 << 30  # bytes read out of one archive, so a small archive can't make us read forever
+
+
+def split_member(url):
+    """(the archive's address, the file's place in it), or (url, None) for an ordinary link."""
+    base, sep, frag = url.partition("#")
+    if sep and frag.startswith(INSIDE) and downloadable(base):
+        return base, urllib.parse.unquote(frag[len(INSIDE) :])
+    return url, None
+
+
+def member_url(url, name):
+    return f"{url.partition('#')[0]}#{INSIDE}{urllib.parse.quote(name, safe='/')}"
+
+
+def show_link(url):
+    base, member = split_member(url)
+    return f"{member} inside {base}" if member else url
+
+
+def is_packed(path):
+    return path.lower().endswith(PACKED_ENDINGS)
+
+
+def archive_members(f):
+    """(name, size, open) for each file in a zip or tar archive read from the open file f."""
+    import tarfile
+    import zipfile
+
+    f.seek(0)
+    if zipfile.is_zipfile(f):
+        f.seek(0)
+        z = zipfile.ZipFile(f)
+        for info in z.infolist():
+            if not info.is_dir():
+                yield info.filename, info.file_size, lambda i=info: z.open(i)
+        return
+    f.seek(0)
+    try:
+        t = tarfile.open(fileobj=f)
+    except tarfile.TarError:
+        return
+    for m in t:
+        if m.isfile():
+            yield m.name, m.size, lambda m=m: t.extractfile(m)
+
+
+def hash_members(path):
+    """{name: (hashes, size)} for the files in the archive at path."""
+    out, total = {}, 0
+    with open(path, "rb") as f:
+        for name, size, opener in archive_members(f):
+            if len(out) >= MAX_MEMBERS or total + size > MAX_UNPACKED:
+                break
+            if not size:
+                continue
+            a, b, n = hashlib.sha256(), hashlib.sha1(), 0
+            with opener() as src:
+                while n <= size:
+                    chunk = src.read(1 << 20)
+                    if not chunk:
+                        break
+                    a.update(chunk)
+                    b.update(chunk)
+                    n += len(chunk)
+            total += n
+            if n == size:
+                out[name] = ({"sha256": a.hexdigest(), "sha1": b.hexdigest()}, size)
+    return out
+
+
+def check_member(url, member, want, want_size, max_bytes, timeout, sink):
+    """check_link for a file inside an archive: download the archive, then compare the file in it."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    got = 0
+    with tempfile.TemporaryFile() as tmp:
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                stamps = server_stamps(resp.headers)
+                while True:
+                    chunk = resp.read(1 << 16)
+                    if not chunk:
+                        break
+                    got += len(chunk)
+                    if got > max_bytes:
+                        return CheckResult(
+                            False, "the archive is larger than the download limit", checked=False, nbytes=got
+                        )
+                    tmp.write(chunk)
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403, 429):
+                return CheckResult(
+                    False, f"the site wouldn't send it to hashlinks (HTTP {e.code})", checked=False, nbytes=got
+                )
+            return CheckResult(False, f"download failed: HTTP {e.code}", gone=e.code in (404, 410), nbytes=got)
+        except Exception as e:
+            return CheckResult(False, f"download failed: {e}", nbytes=got)
+        hs = {k: hashlib.new(k) for k in want}
+        try:
+            entry = next((m for m in archive_members(tmp) if m[0] == member), None)
+            if entry is None:
+                return CheckResult(False, "the archive no longer has that file", gone=True, nbytes=got)
+            if want_size is not None and entry[1] != want_size:
+                return CheckResult(False, "the file in the archive has a different size", gone=True, nbytes=got)
+            n, limit = 0, entry[1] if want_size is None else want_size
+            with entry[2]() as src:
+                while True:
+                    chunk = src.read(1 << 16)
+                    if not chunk:
+                        break
+                    n += len(chunk)
+                    if n > limit:
+                        return CheckResult(False, "content differs", gone=True, nbytes=got)
+                    for h in hs.values():
+                        h.update(chunk)
+                    if sink is not None:
+                        sink.write(chunk)
+        except Exception as e:
+            return CheckResult(False, f"couldn't read the archive: {e}", nbytes=got)
+    for kind, h in hs.items():
+        if h.hexdigest() != want[kind]:
+            return CheckResult(False, "content differs", gone=True, nbytes=got)
+    return CheckResult(True, "matches", nbytes=got, stamps=stamps)
+
+
+async def index_archive(node, path, links, inside=None):
+    """Share where each file inside a found archive can be had: inside that archive.
+    Hashes the files in your own copy; nothing is downloaded. Returns how many were shared."""
+    if not path or not is_packed(path):
+        return 0
+    outer = [
+        lk
+        for lk in links
+        if downloadable(lk["url"]) and not split_member(lk["url"])[1] and (lk.get("checked") or not lk.get("note"))
+    ]
+    if not outer:
+        return 0
+    loop = asyncio.get_running_loop()
+    try:
+        members = await loop.run_in_executor(None, hash_members, path)
+    except Exception as e:
+        print(f"  couldn't read the files inside it ({e})")
+        return 0
+    shared = 0
+    for name, (hashes, size) in members.items():
+        recs = [
+            {"url": member_url(lk["url"], name), "checked": lk.get("checked"), "size": size, "via": "inside"}
+            for lk in outer
+        ]
+        if inside is not None:
+            inside.setdefault(hashes["sha256"], []).extend(recs)
+        try:
+            if await node.announce("sha256:" + hashes["sha256"], recs):
+                shared += 1
+        except (OSError, ValueError):
+            pass
+    if shared:
+        print(f"  shared where to find the {shared} file(s) inside it")
+    return shared
 
 
 # ---------------------------------------------------------------- plugins
@@ -1805,6 +1982,7 @@ async def cmd_lookup(args):
         sys.exit("Nothing to look up.")
     unknown = looked = with_links = shared = 0
     nameless = []  # files nothing was found for, for --by-name
+    inside = {}  # sha256 -> links into archives found in this run
     node = await client_node(args, db)
     for i, target in enumerate(targets, 1):
         if len(targets) > 1:
@@ -1846,6 +2024,8 @@ async def cmd_lookup(args):
                     lk["note"] = "matches now" if res.ok else res.reason
         if from_plugins and not args.no_share:
             shared += await share_plugin_finds(node, hashes, size, from_plugins)
+        if links and not args.no_share:
+            await index_archive(node, path, links, inside)
         if not links:
             print("  no known links")
             continue
@@ -1858,7 +2038,7 @@ async def cmd_lookup(args):
             if lk.get("via"):
                 extra.append(f"from {lk['via']}")
             note = f" ({lk['note']})" if lk.get("note") else ""
-            print(f"  {lk['url']}  [{', '.join(extra)}]{note}")
+            print(f"  {show_link(lk['url'])}  [{', '.join(extra)}]{note}")
         n, sites = safety_summary(links)
         print(f"  {n} checked link(s) on {sites} site(s)")
     clear_progress()
@@ -1871,12 +2051,27 @@ async def cmd_lookup(args):
             print(line)
     if shared:
         print(f"Shared {shared} link(s) the plugins found, so the next lookup finds them on the network.")
+    nameless = found_inside(nameless, inside)
     if args.by_name and nameless:
         namers = chosen_plugins(args.plugins, "name", args.use, args.skip)
         if not namers:
             print("\n--by-name needs a name search plugin; add --use searxng or --use archive-search.")
             return
-        await find_by_name(node, db, namers, nameless, args)
+        await find_by_name(node, db, namers, nameless, args, inside=inside)
+
+
+def found_inside(files, inside):
+    """Report the files that turned up inside an archive found later in the same run,
+    and return the rest."""
+    rest, hits = [], []
+    for path, hashes, size in files:
+        (hits if hashes["sha256"] in inside else rest).append((path, hashes, size))
+    if hits:
+        print(f"\nFound {len(hits)} more file(s) inside archives this lookup found:")
+        for path, hashes, _size in hits:
+            print(f"  {path}")
+            print(f"    {show_link(inside[hashes['sha256']][0]['url'])}")
+    return rest
 
 
 SITE_GAP = 10  # seconds between two name searches on the same site
@@ -1983,7 +2178,7 @@ def confirm_names(to_send, skipped, sites, ask=input):
     print("Those services see each name, and the address of this computer. Names can be personal,")
     print("so read the list. Only names are sent: never a file, never a hash. Matches are downloaded")
     print("and compared with your copy before anything is shared.")
-    print(f"\nWould send {len(to_send)} name(s) to: {', '.join(sites)}")
+    print(f"\nWould send up to {len(to_send)} name(s) to: {', '.join(sites)}")
     for n in to_send[:50]:
         print(f"  {n}")
     if len(to_send) > 50:
@@ -2001,7 +2196,7 @@ def confirm_names(to_send, skipped, sites, ask=input):
     return answer.strip().lower() == "y"
 
 
-async def find_by_name(node, db, plugins, files, args, clock=None, ask=input):
+async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, inside=None):
     """Search for files by name, check every hit against the file, and share the ones that match.
     files is [(path, hashes, size)]. Returns {path: [matching urls]}."""
     clock = clock or SiteClock()
@@ -2028,11 +2223,19 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input):
         print("Nothing was sent.")
         return {}
     loop = asyncio.get_running_loop()
-    found, searches = {}, 0
+    found, searches, unsearched = {}, 0, 0
+    inside = {} if inside is None else inside
+    # archives first: finding one can find the files that came out of it without searching for them
+    todo.sort(key=lambda t: not is_packed(t[0]))
     for i, (path, hashes, size) in enumerate(todo, 1):
         name = os.path.basename(path)
         tried = set()
         print(f"{name}  ({i}/{len(todo)})")
+        if hashes["sha256"] in inside:
+            found[path] = [lk["url"] for lk in inside[hashes["sha256"]]]
+            unsearched += 1
+            print(f"  found {show_link(found[path][0])}, so it wasn't searched for")
+            continue
         while len(tried) < len(sites):
             # the site that's free soonest; a site that was just asked waits SITE_GAP seconds
             p, site = min((ps for ps in sites if ps not in tried), key=lambda ps: clock.wait(ps[1]))
@@ -2061,10 +2264,13 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input):
                 await node.announce("sha256:" + hashes["sha256"], links)
                 for u in good:
                     print(f"  found {u}")
+                await index_archive(node, path, links, inside)
                 break
     print(f"\nFound {len(found)} of {len(todo)} file(s) by name, in {searches} search(es).")
     if found:
         print("The matches were checked against your copies and shared, so the next lookup finds them by hash.")
+    if unsearched:
+        print(f"{unsearched} of them were in archives it found, so their names were never sent.")
     return found
 
 
@@ -2584,7 +2790,15 @@ async def cmd_restore(args):
                 try:
                     with open(tmp, "wb") as f:
                         res = await asyncio.get_running_loop().run_in_executor(
-                            None, lambda u=url, f=f, h=hashes, n=rec["size"]: check_link(u, h, n, max_bytes=n, sink=f)
+                            None,
+                            lambda u=url, f=f, h=hashes, n=rec["size"]: check_link(
+                                # a file inside an archive needs the whole archive downloaded
+                                u,
+                                h,
+                                n,
+                                max_bytes=max(n, 1 << 30) if split_member(u)[1] else n,
+                                sink=f,
+                            ),
                         )
                     if res.ok:
                         os.replace(tmp, dest)

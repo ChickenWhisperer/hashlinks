@@ -287,6 +287,20 @@ exact matches are shared, so the next lookup finds them by hash with no name
 search at all. `archive-search` keeps only Internet Archive files whose
 published SHA-1 matches yours, so it rarely downloads a wrong file.
 
+#### Files that came out of an archive
+
+When `lookup` finds where a `.zip` or `.tar` archive you have can be
+downloaded, it also hashes the files inside your copy and shares where each
+one can be had: inside that archive. So the files you unpacked from it are
+found too, by anyone. Such a link is the archive's address with
+`#inside=` and the file's place in it; `lookup` shows it as
+`fw/CapsuleApp.efi inside https://.../tool.zip`. Checking or restoring
+the file downloads the whole archive and reads the file out of it. Nothing
+is downloaded to share these links; they come from your own copy.
+
+With `--by-name`, archives are searched for first, and files found inside
+them aren't searched for at all, so their names are never sent.
+
 `lookup` shares the links these plugins find, so the next person to look
 the file up gets it from the network without asking that service again.
 The network slowly learns what people actually look for. `--no-share`
