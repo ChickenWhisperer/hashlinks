@@ -13,8 +13,7 @@
   Google's; Yahoo and DuckDuckGo show Bing's) share that engine's turn and
   take turns among themselves, so each site gets fewer searches and the
   engine behind them no more. Yahoo is on by default; DuckDuckGo is off,
-  since it so often refuses SearXNG. An engine that refuses three searches
-  in a row is left out after that.
+  since it so often refuses SearXNG.
 - The Nix package comes with SearXNG. When `HASHLINKS_SEARXNG` isn't set,
   `--use searxng` starts one on this computer at the first search (after
   you've typed y), listening only to this computer, with its add-ons off so
@@ -26,6 +25,15 @@
 - The `--by-name` warning lists everyone who receives the names, including
   the search engines your SearXNG passes them on to. Name search plugins
   give that list with `recipients()`.
+- `--by-name` finds more: links that name the file in their query or show
+  it as their text count, GitHub release pages' file lists are read, and a
+  name like `Flash-CHIP-master.zip` is tried as that GitHub repository's zip.
+  A copy of a file found under another name counts as found.
+- `--by-name` says how many result pages opened, and `--verbose` lists each
+  search's results, which pages opened and why each link didn't match.
+- `searxng`: an engine that's blocking this computer or wants fewer searches
+  is left out at once, since SearXNG won't ask it again for a while anyway,
+  and refusals are explained in plain words.
 - `--by-name` searches for archives first and skips files found inside
   them, so fewer names are sent.
 

@@ -2531,7 +2531,7 @@ def test_searxng_spreads_searches_over_engines_that_share_results(monkeypatch):
     def respond(path):
         q = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
         if q["engines"] == ["yahoo"]:
-            return {"results": [], "unresponsive_engines": [["yahoo", "CAPTCHA"]]}
+            return {"results": [], "unresponsive_engines": [["yahoo", "parsing error"]]}
         return {"results": []}
 
     with JSONServer(respond) as s:
@@ -2564,11 +2564,14 @@ def test_searxng_says_when_an_engine_refuses_and_stops_asking_it(monkeypatch):
         sx = names.SearXNG()
         sx.search("mojeek", "Tool.zip", 1, {})
         assert sx.note("mojeek") is None  # an engine that answered with nothing just found nothing
-        for _ in range(3):
-            sx.search("brave", "Tool.zip", 1, {})
-            why = sx.note("brave")
-        assert why.startswith("Brave Search refused: too many requests") and "left out after 3" in why
+        # SearXNG itself won't ask an engine that's limiting it again for a while, so it's left out at once
+        sx.search("brave", "Tool.zip", 1, {})
+        why = sx.note("brave")
+        assert why.startswith("Brave Search refused: it wants fewer searches from this computer (too many requests)")
+        assert why.endswith("left out for the rest of this run")
         assert sx.sites() == ["mojeek"]
+        assert "prove you're human" in names.plain("parsing error")
+        assert "blocking searches" in names.plain("Suspended: access denied")
 
 
 def test_a_page_that_breaks_off_midway_is_skipped(monkeypatch):
@@ -2593,7 +2596,94 @@ def test_a_page_that_breaks_off_midway_is_skipped(monkeypatch):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         url = f"http://127.0.0.1:{srv.server_address[1]}/page"
-        assert hl.links_on_page(url, "Tool.zip") == []
+        assert hl.links_on_page(url, "Tool.zip") is None
         assert hl.name_candidates([url], "Tool.zip") == []
     finally:
         srv.shutdown()
+
+
+def test_links_that_name_the_file_in_their_query_or_text_count():
+    page = """<p><a href="/get.php?id=7&amp;file=Tool.zip">mirror</a>
+    <a href="/attachment/123">Tool.zip</a> <a href="/d/9" download="tool.ZIP">get it</a>
+    <a href="/attachment/124">Tool.zip.sig</a> <a href="/other.zip">Tool</a>"""
+    got, _ = hl._links_to(page, "https://forum.example/thread/1", "Tool.zip")
+    assert got == [
+        "https://forum.example/get.php?id=7&file=Tool.zip",
+        "https://forum.example/attachment/123",
+        "https://forum.example/d/9",
+    ]
+
+
+def test_github_release_pages_and_repository_zips(monkeypatch):
+    tag = "https://github.com/someone/Tool/releases/tag/v1.2"
+    assets = "https://github.com/someone/Tool/releases/expanded_assets/v1.2"
+    pages = {
+        tag: ('<include-fragment loading="lazy" src="' + assets + '"></include-fragment>', tag),
+        assets: ('<a href="/someone/Tool/releases/download/v1.2/Tool-v1.2.apk">Tool-v1.2.apk</a>', assets),
+    }
+    monkeypatch.setattr(hl, "_read_page", lambda u, timeout: pages.get(u))
+    assert hl.links_on_page(tag, "Tool-v1.2.apk") == [
+        "https://github.com/someone/Tool/releases/download/v1.2/Tool-v1.2.apk"
+    ]
+    assert hl.links_on_page("https://github.com/gone", "Tool-v1.2.apk") is None
+    top = "https://github.com/someone/Flash-CHIP/archive/refs"
+    assert hl.github_archives("https://github.com/someone/Flash-CHIP/issues/3", "Flash-CHIP-master.zip") == [
+        f"{top}/heads/master.zip",
+        f"{top}/tags/master.zip",
+        f"{top}/tags/vmaster.zip",
+    ]
+    assert hl.github_archives("https://github.com/someone/Other", "Flash-CHIP-master.zip") == []
+    assert hl.github_archives("https://gitlab.com/someone/Flash-CHIP", "Flash-CHIP-master.zip") == []
+    log = []
+    got = hl.name_candidates(
+        ["https://github.com/someone/Flash-CHIP", "https://x.example/p"],
+        "Flash-CHIP-master.zip",
+        read_page=lambda u, n: None,
+        log=log,
+    )
+    assert got[0] == f"{top}/heads/master.zip" and log == [
+        ("https://github.com/someone/Flash-CHIP", None),
+        ("https://x.example/p", None),
+    ]
+
+
+def test_find_by_name_counts_a_renamed_copy_and_shows_results_when_asked(home, web, tmp_path, capsys):
+    base, root = web
+    (root / "Tool.apk").write_bytes(b"the same app " * 100)
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    for n in ("Tool.zip", "Tool.apk", "Tool-copy.apk"):
+        (mine / n).write_bytes(b"the same app " * 100)
+    todo = []
+    for n in ("Tool.zip", "Tool.apk", "Tool-copy.apk"):
+        p = str(mine / n)
+        h, size = hl.file_hashes(p)
+        todo.append((p, h, size))
+    TwoEngines.calls = []
+    TwoEngines.answers = {("google", "Tool.apk"): [base + "/Tool.apk", base + "/missing.html"]}
+
+    class Args:
+        allow_private = True
+        max_check = 1 << 30
+        verbose = True
+
+    async def go():
+        nodes = await make_net(2)
+        client = hl.Node(allow_private=True)
+        try:
+            await hl.join(client, [("127.0.0.1", nodes[0].port)])
+            return await hl.find_by_name(
+                client, hl.LocalDB(), [TwoEngines()], todo, Args, clock=hl.SiteClock(0.05), ask=lambda q: "y"
+            )
+        finally:
+            await stop_all(nodes)
+
+    found = run(go())
+    out = capsys.readouterr().out
+    assert len(found) == 3
+    assert "Tool-copy.apk" not in [n for _s, n, _t in TwoEngines.calls]
+    assert "same file as Tool.apk, which was found, so it wasn't searched for" in out
+    assert "Tool.zip is the same file as Tool.apk, which was found" in out
+    assert f"      {base}/Tool.apk  (the file itself)" in out
+    assert f"      {base}/missing.html  (couldn't be opened)" in out
+    assert f"      tried {base}/Tool.apk: matches" in out

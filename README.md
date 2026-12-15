@@ -290,17 +290,29 @@ Yahoo and DuckDuckGo show Bing's. These share one turn with that engine and
 take turns among themselves, so Google is still asked at most once every
 10 seconds, while Google and Startpage each get a search every 20. Adding
 such an engine makes it easier on each site, not harder on the engine
-behind them. When an engine refuses a search (a CAPTCHA, too many requests),
-the line for that search says so, and an engine that refuses three in a
-row is left out for the rest of the run. `HASHLINKS_SEARXNG_ENGINES` picks the engines (default
+behind them. When an engine refuses a search, the line for that search says
+why in plain words. One that's blocking this computer or wants fewer
+searches is left out for the rest of the run at once, since SearXNG itself
+won't ask it again for an hour or more; one that refuses for another reason
+is left out after three in a row. `HASHLINKS_SEARXNG_ENGINES` picks the engines (default
 google, startpage, bing, yahoo, brave, mojeek, qwant; DuckDuckGo is left
 out because it so often refuses SearXNG).
 
-Every result that ends in the file's name, and every link with that name on
-the first few result pages, is downloaded and compared with your copy. Only
-exact matches are shared, so the next lookup finds them by hash with no name
+Every result that ends in the file's name, and every link on the first few
+result pages that ends in the name, names it in its query
+(`download.php?file=NAME`) or shows the name as its text, is downloaded and
+compared with your copy. A wrong size stops the download at once. GitHub
+release pages load their file lists afterwards, so those lists are read too,
+and a name like `Flash-CHIP-master.zip` (what GitHub calls the zip it makes
+of a repository) is tried as that repository's zip whenever a result is on
+the repository. Only exact matches are shared, so the next lookup finds them by hash with no name
 search at all. `archive-search` keeps only Internet Archive files whose
 published SHA-1 matches yours, so it rarely downloads a wrong file.
+
+A file that's a copy of one already found under another name (an `.apk`
+renamed to `.zip`, say) counts as found too. Add `--verbose` to see each
+search's result addresses, which pages opened, and why each link tried
+didn't match.
 
 #### Files that came out of an archive
 

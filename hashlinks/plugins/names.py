@@ -35,6 +35,24 @@ SHOWN = {
 }
 STRIKES = 3  # searches in a row an engine fails before it's left out
 
+# Refusals after which SearXNG itself won't ask the engine again for an hour or more, so asking
+# again in this run would only print the same refusal. They're left out at once.
+BLOCKED = ("suspended", "access denied", "captcha", "too many requests")
+
+
+def plain(why):
+    """SearXNG's reason for a refusal, in plain words."""
+    low = why.lower()
+    if "captcha" in low or "access denied" in low:
+        return f"it's blocking searches from this computer for now ({why})"
+    if "too many requests" in low:
+        return f"it wants fewer searches from this computer ({why})"
+    if "parsing error" in low:
+        return f"SearXNG couldn't read its answer, which often means a page asking to prove you're human ({why})"
+    if "timeout" in low or "timed out" in low:
+        return f"it didn't answer in time ({why})"
+    return why
+
 
 class SearXNG(NamePlugin):
     name = "searxng"
@@ -169,10 +187,12 @@ class SearXNG(NamePlugin):
                 self.failed[str(e[0])] = why
                 if str(e[0]) == engine:
                     said_no = True
-                    self.said[site] = f"{SHOWN.get(engine, engine)} refused: {why}"
+                    self.said[site] = f"{SHOWN.get(engine, engine)} refused: {plain(why)}"
+                    if any(b in why.lower() for b in BLOCKED):
+                        self.strikes[engine] = STRIKES - 1  # this refusal makes it STRIKES
         self.strikes[engine] = self.strikes.get(engine, 0) + 1 if said_no else 0
         if said_no and self.strikes[engine] == STRIKES:
-            self.said[site] += f"; it's left out after {STRIKES} refusals in a row"
+            self.said[site] += "; it's left out for the rest of this run"
         return out[:10]
 
     def summary(self):

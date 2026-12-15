@@ -2131,52 +2131,148 @@ def same_name(url, name):
     return urllib.parse.unquote(path.rsplit("/", 1)[-1]).lower() == name.lower()
 
 
+def names_in_query(url, name):
+    """Does this address name the file in its query, like download.php?file=NAME?"""
+    for _, v in urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query):
+        if v.replace("\\", "/").rsplit("/", 1)[-1].lower() == name.lower():
+            return True
+    return False
+
+
 class _Hrefs(html.parser.HTMLParser):
+    """The links on a page, with the text each one shows, and the parts GitHub loads in later."""
+
     def __init__(self):
         super().__init__()
-        self.hrefs = []
+        self.hrefs = []  # (href, text shown, download= name)
+        self.fragments = []
+        self._open = None
 
     def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
         if tag == "a":
-            for k, v in attrs:
-                if k == "href" and v:
-                    self.hrefs.append(v)
+            if self._open:
+                self.hrefs.append(self._done())
+            self._open = [a.get("href") or "", [], a.get("download") or ""] if a.get("href") else None
+        elif tag == "include-fragment" and a.get("src"):
+            self.fragments.append(a["src"])
+
+    def handle_data(self, data):
+        if self._open:
+            self._open[1].append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self._open:
+            self.hrefs.append(self._done())
+
+    def _done(self):
+        href, text, download = self._open
+        self._open = None
+        return href, " ".join("".join(text).split()), download
+
+    def close(self):
+        super().close()
+        if self._open:
+            self.hrefs.append(self._done())
 
 
-def links_on_page(url, name, timeout=20):
-    """Links on a web page that end in a file with this name."""
+def _read_page(url, timeout):
+    """(html, final address) of a web page, or None if it can't be read."""
     if not downloadable(url) or link_problem(url):
-        return []
+        return None
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with opener.open(req, timeout=timeout) as resp:
             if "html" not in (resp.headers.get("Content-Type") or "").lower():
-                return []
+                return None
             body = resp.read(MAX_PAGE).decode("utf-8", "replace")
-            base = resp.geturl()
+            return body, resp.geturl()
     except Exception:  # a page that breaks off midway (http.client.IncompleteRead), or any other failure
-        return []
+        return None
+
+
+def _links_to(body, base, name):
+    """Links in this html that lead to a file with this name, and GitHub's later-loaded parts."""
     parser = _Hrefs()
     try:
         parser.feed(body)
+        parser.close()
     except Exception:
-        return []
+        return [], []
+    want = name.lower()
     out = []
-    for h in parser.hrefs:
+    for h, text, download in parser.hrefs:
         u = urllib.parse.urljoin(base, h)
-        if same_name(u, name) and not link_problem(u) and u not in out:
+        # the address ends in the name, names it in its query, or the link shows the name
+        if (same_name(u, name) or names_in_query(u, name) or text.lower() == want or download.lower() == want) and (
+            not link_problem(u) and u not in out
+        ):
             out.append(u)
+    frags = [urllib.parse.urljoin(base, f) for f in parser.fragments]
+    return out, frags
+
+
+GITHUB_FRAGMENTS = 5  # release lists GitHub loads after the page, read per result page
+
+
+def links_on_page(url, name, timeout=20):
+    """Links on a web page that lead to a file with this name, or None if the page can't be read.
+    GitHub's release pages load their files' list afterwards, so that list is read too."""
+    page = _read_page(url, timeout)
+    if page is None:
+        return None
+    body, base = page
+    out, frags = _links_to(body, base, name)
+    if urllib.parse.urlsplit(base).hostname in ("github.com", "www.github.com"):
+        assets = [
+            f for f in frags if urllib.parse.urlsplit(f).hostname == "github.com" and "/releases/expanded_assets/" in f
+        ]
+        for f in assets[:GITHUB_FRAGMENTS]:
+            more = _read_page(f, timeout)
+            if more:
+                out += [u for u in _links_to(*more, name)[0] if u not in out]
     return out
 
 
-def name_candidates(results, name, read_page=links_on_page):
+def github_archives(url, name):
+    """GitHub names the zips and tarballs it makes of a repository REPO-REF.zip, like
+    Flash-CHIP-master.zip, and no page links to that name. From a result on that repository,
+    the addresses that download it."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.hostname not in ("github.com", "www.github.com"):
+        return []
+    bits = [b for b in parts.path.split("/") if b]
+    if len(bits) < 2:
+        return []
+    owner, repo = bits[0], bits[1]
+    low = name.lower()
+    for ext in (".zip", ".tar.gz"):
+        if low.startswith(repo.lower() + "-") and low.endswith(ext) and len(low) > len(repo) + 1 + len(ext):
+            ref = name[len(repo) + 1 : -len(ext)]
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", ref):
+                return []
+            q = urllib.parse.quote
+            top = f"https://github.com/{q(owner)}/{q(repo)}/archive/refs"
+            return [f"{top}/heads/{ref}{ext}", f"{top}/tags/{ref}{ext}", f"{top}/tags/v{ref}{ext}"]
+    return []
+
+
+def name_candidates(results, name, read_page=links_on_page, log=None):
     """From a search's results, the addresses to try: results that are the file itself, then links
-    to the file on the first few result pages."""
+    to the file on the first few result pages. log, if given, gets (page, links found or None)
+    for each page read."""
     direct = [u for u in results if same_name(u, name)]
     out = list(direct)
+    for u in results:
+        for c in github_archives(u, name):
+            if c not in out:
+                out.append(c)
     for u in [u for u in results if u not in direct][:NAME_PAGES]:
-        for c in read_page(u, name):
+        got = read_page(u, name)
+        if log is not None:
+            log.append((u, got))
+        for c in got or []:
             if c not in out:
                 out.append(c)
     return out
@@ -2255,6 +2351,8 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
         return {}
     loop = asyncio.get_running_loop()
     found, searches, unsearched = {}, 0, 0
+    verbose = getattr(args, "verbose", False)
+    sha, copies = {path: hashes["sha256"] for path, hashes, _ in todo}, 0
     inside = {} if inside is None else inside
     # archives first: finding one can find the files that came out of it without searching for them
     todo.sort(key=lambda t: not is_packed(t[0]))
@@ -2272,6 +2370,13 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
             unsearched += 1
             print(f"  found {show_link(found[path][0])}, so it wasn't searched for")
             continue
+        twin = next((q for q in found if sha.get(q) == hashes["sha256"]), None)
+        if twin:
+            # the same file under another name, like an .apk renamed to .zip
+            found[path] = found[twin]
+            copies += 1
+            print(f"  it's the same file as {os.path.basename(twin)}, which was found, so it wasn't searched for")
+            continue
         while len(tried) < len(sites):
             # the site that's free soonest; a site that was just asked waits SITE_GAP seconds
             p, site = min((ps for ps in sites if ps not in tried), key=lambda ps: clock.wait(ps[1]))
@@ -2281,17 +2386,19 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
             searches += 1
             results = await loop.run_in_executor(None, plugin_urls, p, "search", site, name, size, hashes)
             results = [u for u in results if downloadable(u) and not link_problem(u, args.allow_private)]
+            pages = []
             try:
-                cands = await loop.run_in_executor(None, name_candidates, results, name)
+                cands = await loop.run_in_executor(None, name_candidates, results, name, links_on_page, pages)
             except Exception as e:  # one bad page shouldn't end the whole search
                 print(f"  couldn't read the result pages from {site}: {e}")
                 cands = [u for u in results if same_name(u, name)]
-            good = []
+            good, checks = [], []
             for u in cands:
                 res = await loop.run_in_executor(
                     None,
                     lambda u=u, h=hashes, n=size, p=path: check_link(u, h, n, max_bytes=args.max_check, local=p),
                 )
+                checks.append((u, res))
                 if res.checked:
                     db.add_check("sha256:" + hashes["sha256"], u, res.ok, res.reason)
                 if res.ok:
@@ -2299,10 +2406,28 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
             via = getattr(p, "used", {}).get(site, site)
             shown = site if via == site else f"{site} (through {via})"
             why = call_plugin(p, "note", site)
+            unread = sum(1 for _, got in pages if got is None)
             if why and not results:
                 print(f"  {shown}: no results; {why}")
             else:
-                print(f"  {shown}: {len(results)} result(s), {len(cands)} link(s) to the file, {len(good)} match")
+                opened = f", {len(pages) - unread} of {len(pages)} page(s) opened" if pages else ""
+                print(
+                    f"  {shown}: {len(results)} result(s){opened}, {len(cands)} link(s) to the file, {len(good)} match"
+                )
+            if verbose:
+                read = dict(pages)
+                for u in results:
+                    if same_name(u, name):
+                        note = "the file itself"
+                    elif u not in read:
+                        note = "not opened"
+                    elif read[u] is None:
+                        note = "couldn't be opened"
+                    else:
+                        note = f"{len(read[u])} link(s) to the file"
+                    print(f"      {u}  ({note})")
+                for u, res in checks:
+                    print(f"      tried {u}: {'matches' if res.ok else res.reason or 'no match'}")
             if good:
                 now = time.time()
                 found[path] = good
@@ -2312,11 +2437,19 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
                     print(f"  found {u}")
                 await index_archive(node, path, links, inside)
                 break
+    for path, hashes, _ in todo:
+        twin = next((q for q in found if q != path and sha.get(q) == hashes["sha256"]), None)
+        if twin and path not in found:
+            # searched for before its copy was found under another name
+            found[path] = found[twin]
+            print(f"{os.path.basename(path)} is the same file as {os.path.basename(twin)}, which was found")
     print(f"\nFound {len(found)} of {len(todo)} file(s) by name, in {searches} search(es).")
     if found:
         print("The matches were checked against your copies and shared, so the next lookup finds them by hash.")
     if unsearched:
         print(f"{unsearched} of them were in archives it found, so their names were never sent.")
+    if copies:
+        print(f"{copies} of them were copies of files it found under another name, so their names were never sent.")
     return found
 
 
@@ -3234,6 +3367,12 @@ def main(argv=None):
         action="store_true",
         help="search for files nothing was found for by their names, with a name search plugin "
         "(sends the names, after asking you)",
+    )
+    p.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="with --by-name, list each search's results, which pages opened, and why each link didn't match",
     )
     p.add_argument(
         "--no-share",
