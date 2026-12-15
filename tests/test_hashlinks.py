@@ -2990,12 +2990,13 @@ def test_progress_graphs_read_only_counts():
     assert row == {"links": "1034", "found": "21", "files": "78"}
     t = datetime.datetime(2026, 12, 14, 22, 38, tzinfo=datetime.timezone.utc)
     later = t + datetime.timedelta(hours=7)
-    picture = progress.svg([(t, 465), (later, 60547)], [(later, 26.9)])
-    assert picture.startswith("<svg") and "theoretical maximum" in picture
+    picture = progress.svg([(t, 465), (later, 60547)], [(later, 26.9)], [(later, 94.9)])
+    assert picture.startswith("<svg") and "theoretical maximum (94.9%)" in picture
     assert ">Dec 14<" in picture and ">Dec 15<" in picture and ">00:00<" in picture
+    assert "theoretical" not in progress.svg([(t, 465)], [(later, 26.9)])
     assert progress.nice_top(66601) == 100000 and progress.nice_top(3) == 10
     ticks = progress.hour_ticks(t, later)
-    assert 2 <= len(ticks) <= 7 and all(t <= x <= later and x.minute == 0 for x in ticks)
+    assert 2 <= len(ticks) <= 8 and all(t <= x <= later and x.minute == 0 for x in ticks)
 
 
 def test_brave_searches_left_come_from_the_longest_window():

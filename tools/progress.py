@@ -11,6 +11,9 @@ kept: never a file name, a path or a hash.
 
 `add` takes the first line `hashlinks held` prints on a node and the summary line of a
 `lookup`, in either order (or just one of them), adds a row and redraws the graph (docs/progress.svg).
+`--unfindable N` says how many of the folder's files were never on the web (made by or sent
+only to its owner); the theoretical maximum line leaves them out. It's kept from the last
+measurement until given again.
 `draw` only redraws it, after the CSV was edited by hand.
 """
 
@@ -25,7 +28,7 @@ CSV = os.path.join(HERE, "docs", "progress.csv")
 README = os.path.join(HERE, "README.md")
 SVG = os.path.join(HERE, "docs", "progress.svg")
 START, END = "<!-- progress:start -->", "<!-- progress:end -->"
-FIELDS = ["time", "links", "found", "files"]
+FIELDS = ["time", "links", "found", "files", "unfindable"]
 
 
 def read_rows():
@@ -59,7 +62,7 @@ def nice_top(n):
         scale *= 10
 
 
-def hour_ticks(first, last, most=7):
+def hour_ticks(first, last, most=8):
     """Whole hours (or days) along the time axis, no more than `most` of them."""
     span = max((last - first).total_seconds() / 3600, 1)
     step = next((h for h in (1, 2, 3, 6, 12, 24, 48, 168, 720) if span / h <= most - 1), 720)
@@ -98,7 +101,7 @@ STYLE = """
 """
 
 
-def svg(links, share):
+def svg(links, share, most=()):
     """One graph: links on the left axis, the share of files on the right, time to scale below."""
     times = sorted({t for t, _ in links} | {t for t, _ in share})
     if not times:
@@ -145,9 +148,17 @@ def svg(links, share):
             day = t.date()
             out.append(f'<text x="{xx:.1f}" y="{TOP + ph + 40}" text-anchor="middle">{t:%b} {t.day}</text>')
     out.append(f'<text x="{LEFT + pw}" y="{H - 8}" text-anchor="end">time (UTC)</text>')
-    # the most there could be: every file in the folder has known links
-    out.append(f'<line class="share max" x1="{LEFT}" x2="{LEFT + pw}" y1="{TOP}" y2="{TOP}"/>')
-    out.append(f'<text class="share" x="{LEFT + 8}" y="{TOP - 8}">theoretical maximum: every file</text>')
+    # the most there could be: every file but the ones that were never on the web (made or
+    # sent to the owner alone), held level between measurements
+    if most:
+        d = [f"M{LEFT},{y(most[0][1], 100):.1f}"]  # the same before it was first counted
+        d += [f"H{x(t):.1f} V{y(v, 100):.1f}" for t, v in most[1:]]
+        d.append(f"H{LEFT + pw}")
+        out.append(f'<path class="share max" d="{" ".join(d)}"/>')
+        out.append(
+            f'<text class="share" x="{LEFT + pw - 6}" y="{y(most[-1][1], 100) - 8:.1f}" text-anchor="end">'
+            f"theoretical maximum ({most[-1][1]:g}%)</text>"
+        )
     for cls, points, top in (("links", links, top_links), ("share", share, 100)):
         if not points:
             continue
@@ -166,14 +177,17 @@ def svg(links, share):
 
 
 def draw(rows):
-    links, share = [], []
+    links, share, most = [], [], []
     for r in rows:
         t = datetime.datetime.fromisoformat(r["time"])
         if r.get("links"):
             links.append((t, int(r["links"])))
         if r.get("found") and r.get("files") and int(r["files"]):
             share.append((t, round(100 * int(r["found"]) / int(r["files"]), 1)))
-    picture = svg(links, share)
+            if r.get("unfindable"):
+                files = int(r["files"])
+                most.append((t, round(100 * (files - int(r["unfindable"])) / files, 1)))
+    picture = svg(links, share, most)
     if picture is None:
         block = f"{START}\n_No measurements yet._\n{END}"
     else:
@@ -199,7 +213,18 @@ def main(argv):
         sys.exit(__doc__)
     rows = read_rows()
     if argv[0] == "add":
-        row = parse(argv[1:])
+        args = list(argv[1:])
+        unfindable = None
+        if "--unfindable" in args:  # files in the folder that were never on the web
+            i = args.index("--unfindable")
+            unfindable = args[i + 1]
+            del args[i : i + 2]
+        row = parse(args)
+        if row.get("files"):
+            if unfindable is None:  # the same as last time, until told otherwise
+                unfindable = next((r["unfindable"] for r in reversed(rows) if r.get("unfindable")), None)
+            if unfindable is not None:
+                row["unfindable"] = str(int(unfindable))
         if not row:
             sys.exit("Found no counts: give `hashlinks held`'s first line and/or a lookup's summary line.")
         row["time"] = datetime.datetime.now(datetime.timezone.utc).replace(second=0, microsecond=0).isoformat()

@@ -495,8 +495,9 @@ How many links one node holds, and how much of one example Downloads
 folder has known links, measured now and then. Only the counts are kept,
 in `docs/progress.csv`; `tools/progress.py` adds a measurement and redraws
 this graph. Links use the left axis and the share of files the right one;
-the dashed line is the most there could be, every file in the folder. Time
-runs to scale, in UTC, with a dot for each measurement.
+the dashed line is the most there could be, every file in the folder but
+the few that were never on the web (made by or sent only to its owner).
+Time runs to scale, in UTC, with a dot for each measurement.
 
 <!-- progress:start -->
 ![Links one node holds (left axis), and the share of one example Downloads folder's files with known links (right axis), over time](docs/progress.svg)

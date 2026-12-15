@@ -67,8 +67,9 @@
   SHA-1 matches.
 - The README has a graph of how many links one node holds and how much of
   one example Downloads folder has known links, on two axes with time to
-  scale. `tools/progress.py` adds a measurement (counts only) to
-  `docs/progress.csv` and redraws `docs/progress.svg`.
+  scale, and a theoretical maximum line that leaves out the folder's files
+  that were never on the web. `tools/progress.py` adds a measurement (counts
+  only) to `docs/progress.csv` and redraws `docs/progress.svg`.
 - `--by-name` reads result pages from different sites at the same time, up
   to four at once, so searches that give many pages finish sooner. Pages on
   one site are still read one after another.
