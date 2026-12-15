@@ -342,6 +342,8 @@ def check_link(url, want, want_size=None, max_bytes=1 << 30, timeout=30, sink=No
         with opener.open(req, timeout=timeout) as resp:
             stamps = server_stamps(resp.headers)
             page = (resp.headers.get_content_type() or "") in ("text/html", "application/xhtml+xml")
+            if page and str(local or "").lower().endswith((".html", ".htm")):
+                page = False  # the file is itself a web page, so a different one just differs
             length = resp.headers.get("Content-Length")
             enc = (resp.headers.get("Content-Encoding") or "identity").lower()
             if length is not None and want_size is not None and enc == "identity":
@@ -2345,12 +2347,30 @@ def github_archives(url, name):
     return []
 
 
+def raw_address(url):
+    """A code host's page that shows one file (github.com/OWNER/REPO/blob/REF/PATH) as the
+    address that downloads that file; any other address as it is."""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    bits = parts.path.split("/")
+    if host in ("github.com", "www.github.com") and len(bits) > 5 and bits[3] == "blob":
+        return "https://raw.githubusercontent.com/" + "/".join(bits[1:3] + bits[4:])
+    if host in ("gitlab.com", "codeberg.org"):
+        for page, raw in (("/-/blob/", "/-/raw/"), ("/src/branch/", "/raw/branch/"), ("/src/tag/", "/raw/tag/")):
+            if page in parts.path:
+                return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path.replace(page, raw, 1), "", ""))
+    return url
+
+
 def name_candidates(results, name, read_page=links_on_page, log=None, pages=None):
     """From a search's results, the addresses to try: results that are the file itself, then links
     to the file on the first few result pages. log, if given, gets (page, links found or None)
     for each page read."""
     direct = [u for u in results if same_name(u, name)]
-    out = list(direct)
+    out = []
+    for u in direct:
+        if raw_address(u) not in out:
+            out.append(raw_address(u))
     for u in results:
         for c in github_archives(u, name):
             if c not in out:
@@ -2360,8 +2380,8 @@ def name_candidates(results, name, read_page=links_on_page, log=None, pages=None
         if log is not None:
             log.append((u, got))
         for c in got or []:
-            if c not in out:
-                out.append(c)
+            if raw_address(c) not in out:
+                out.append(raw_address(c))
     return out
 
 

@@ -3004,3 +3004,18 @@ def test_brave_searches_left_come_from_the_longest_window():
     assert names.brave_left("1999, 0", "2000;w=2592000, 1;w=1") == 1999
     assert names.brave_left("0, 1954", "1;w=1, 2000;w=2592000") == 1954
     assert names.brave_left(None) is None and names.brave_left("") is None
+
+
+def test_code_host_file_pages_become_download_addresses():
+    assert (
+        hl.raw_address("https://github.com/sz-games/sz-games.github.io/blob/main/Slope.html")
+        == "https://raw.githubusercontent.com/sz-games/sz-games.github.io/main/Slope.html"
+    )
+    assert hl.raw_address("https://github.com/a/b") == "https://github.com/a/b"
+    assert hl.raw_address("https://gitlab.com/a/b/-/blob/main/x.zip") == "https://gitlab.com/a/b/-/raw/main/x.zip"
+    assert (
+        hl.raw_address("https://codeberg.org/a/b/src/branch/main/x.zip")
+        == "https://codeberg.org/a/b/raw/branch/main/x.zip"
+    )
+    got = hl.name_candidates(["https://github.com/a/b/blob/v1/dir/Tool.zip"], "Tool.zip", read_page=lambda u, n: [])
+    assert got == ["https://raw.githubusercontent.com/a/b/v1/dir/Tool.zip"]

@@ -57,6 +57,10 @@
 - `brave-api` reads how many searches the key has left from the window
   Brave labels as the longest, and no longer says a key that still works has
   0 left.
+- A search result that's a code host's page for one file (a GitHub, GitLab
+  or Codeberg "blob" page) is tried, and shared, as the address that
+  downloads the file. A different copy of an `.html` file is reported as
+  differing, not as a web page.
 - `searxng` and `brave-api` open every result again: the check that left
   out results which didn't seem to mention the file was skipping real
   download pages. Brave searches kept from earlier runs have their skipped
