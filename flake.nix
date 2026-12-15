@@ -12,7 +12,7 @@
       packages = forAllSystems (pkgs: {
         default = pkgs.python3Packages.buildPythonApplication {
           pname = "hashlinks";
-          version = "0.5.0";
+          version = "0.5.1";
           pyproject = true;
           src = ./.;
           build-system = [ pkgs.python3Packages.setuptools ];

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1 (2026-12-15)
 
 - Links found by name keep the web page they were found on (`page`), and
   nodes share it with the link. `lookup` shows it under the link as
@@ -14,6 +14,8 @@
   instead of waiting 15 days.
 - `import` keeps trying to join for up to 5 minutes when no node answers,
   so a seed that starts while a node restarts no longer skips sources.
+- The README's progress graph carries the folder's last count on to the
+  latest measurement, and GitHub no longer shows an old copy of it.
 
 ## 0.5.0 (2026-12-15)
 
