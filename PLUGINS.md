@@ -16,8 +16,8 @@ address it returns is downloaded and compared before anything is shared.
 `recipients()` names everyone who receives the names, one line each, for the
 warning shown before anything is sent; if the plugin passes names on to
 other services, name those too. `note(site)` can say why the last search
-on a site gave nothing, and `unrelated(site)` can list results it left out
-as being about something else, for `--verbose`, and `gap(site)` can ask for
+on a site gave nothing, `unrelated(site)` can list results it chose not to
+open, for `--verbose`, and `gap(site)` can ask for
 more than 10 seconds between two searches on a site, and
 `query_urls(site)` can give the address the last search used, for
 `--verbose` (never with a key in it). A plugin whose searches

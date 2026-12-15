@@ -302,10 +302,7 @@ When an engine refuses a search, the line for that search says why in plain
 words. One that's blocking this computer or wants fewer searches is left out
 for the rest of the run at once, since SearXNG itself won't ask it again for
 an hour or more; one that refuses for another reason is left out after three
-in a row. A result that doesn't mention the file (in its address, title or
-text) isn't opened, since some engines answer searches they don't trust with
-popular pages about something else; an engine that sends only those three
-searches in a row is left out too.
+in a row.
 
 Search APIs are made for programs, so they're the cleaner way. `brave-api`
 uses Brave's, with a key from your own Brave Search API account:
@@ -323,7 +320,7 @@ printed, stored or shared with nodes.
 
 Brave's API gives a set number of searches a month, so hashlinks makes each
 one count. Brave is only asked for a file once the free searches found
-nothing, every result that mentions the file is read (not just the first
+nothing, every result is read (not just the first
 few), and the results are kept on this computer for 30 days, so running the
 same lookup again doesn't search for the same names again. At the end it says
 how many searches Brave says the key has left this month.
@@ -500,14 +497,20 @@ in `docs/progress.csv`; `tools/progress.py` adds a measurement and redraws
 these graphs.
 
 <!-- progress:start -->
-_Links one node holds: no measurements yet._
+```mermaid
+xychart-beta
+    title "Links one node holds"
+    x-axis ["Dec 14 10:13", "Dec 14 11:27", "Dec 14 12:01", "Dec 15 00:05"]
+    y-axis "links" 0 --> 72657
+    line [465, 4467, 18541, 60547]
+```
 
 ```mermaid
 xychart-beta
     title "Files with known links, in one example Downloads folder"
-    x-axis ["Dec 15 05:38"]
+    x-axis ["Dec 14 11:18", "Dec 15 01:08", "Dec 15 01:52", "Dec 15 03:57", "Dec 15 05:38"]
     y-axis "% of files" 0 --> 100
-    line [26.9]
+    line [0, 1.3, 27.3, 26.9, 26.9]
 ```
 <!-- progress:end -->
 

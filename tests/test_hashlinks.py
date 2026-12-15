@@ -2318,8 +2318,7 @@ def test_searxng_asks_one_engine_at_a_time(monkeypatch):
         assert sx.sites() == ["google", "duckduckgo"]
         assert sx.gap("duckduckgo") == 30 and sx.gap("google") is None  # DuckDuckGo blocks for hours
         got = sx.search("duckduckgo", "Tool.zip", 1, {"sha256": "ab" * 32})
-        assert got == ["https://a.example/Tool.zip", "https://b.example/page"]
-        assert sx.unrelated("duckduckgo") == ["https://c.example/cars"]  # doesn't mention the file, not opened
+        assert got == ["https://a.example/Tool.zip", "https://b.example/page", "https://c.example/cars"]
         q = urllib.parse.parse_qs(urllib.parse.urlparse(s.requests[0]).query)
         assert q["q"] == ['"Tool.zip"'] and q["engines"] == ["duckduckgo"] and q["format"] == ["json"]
         assert "ab" * 32 not in s.requests[0]  # hashes never go along with the name
@@ -2738,29 +2737,9 @@ def test_find_by_name_counts_a_renamed_copy_and_shows_results_when_asked(home, w
     assert "      asked https://google.example/?q=x" in out
 
 
-def test_searxng_skips_results_about_something_else_and_stops_asking_an_engine_that_sends_only_those(
-    monkeypatch,
-):
+def test_name_words():
     assert names.name_words("Magisk-22.1.zip") == ["magisk"]
     assert names.name_words("hl3140cw_cupswrapper_GPL_source_1.1.4-0.tar.gz") == ["hl3140cw", "cupswrapper", "gpl"]
-    assert names.about("hl3140cw_cupswrapper_GPL_source_1.1.4-0.tar.gz", "Brother HL-3140CW CUPSwrapper driver")
-    assert not names.about("Magisk-22.1.zip", "https://www.tesla.com/ Tesla Electric Cars")
-    assert names.about("Magisk-22.1.zip", "https://www.androidsage.com/2021/04/10/download-magisk-22-1-apk-and-zip/")
-    assert names.about("README.html", "the project's Readme") and not names.about("README.html", "nothing")
-
-    def respond(path):
-        return {"results": [{"url": f"https://tesla.example/{i}", "title": "Tesla"} for i in range(10)]}
-
-    with JSONServer(respond) as s:
-        monkeypatch.setenv("HASHLINKS_SEARXNG", s.url.rsplit("/api", 1)[0])
-        monkeypatch.setenv("HASHLINKS_SEARXNG_ENGINES", "bing,mojeek")
-        sx = names.SearXNG()
-        for _ in range(3):
-            assert sx.search("bing", "Magisk-22.1.zip", 1, {}) == []
-            assert len(sx.unrelated("bing")) == 10
-            why = sx.note("bing")
-            assert why.startswith("all 10 result(s) were about something else")
-        assert "Bing (Microsoft) did that 3 searches in a row" in why and sx.sites() == ["mojeek"]
 
 
 def test_robots_txt_rules():
@@ -2845,8 +2824,8 @@ def test_brave_api_uses_the_key_and_never_shows_it(home, monkeypatch, capsys):
         assert b.search("brave-api", "Tool.zip", 1, {"sha256": "ab" * 32}) == [
             "https://a.example/Tool.zip",
             "https://b.example/tool",
+            "https://c.example/cars",
         ]
-        assert b.unrelated("brave-api") == ["https://c.example/cars"]
         path, sent = seen[0]
         assert sent == key and key not in path and "ab" * 32 not in path
         assert urllib.parse.parse_qs(urllib.parse.urlparse(path).query)["q"] == ["Tool.zip"]
@@ -2854,7 +2833,11 @@ def test_brave_api_uses_the_key_and_never_shows_it(home, monkeypatch, capsys):
         assert "1 search(es); Brave says the key has 1999 left this month" in b.summary()
         # a name searched in the last 30 days isn't searched again, even in a later run
         again = names.BraveAPI()
-        assert again.search("brave-api", "tool.ZIP", 1, {}) == ["https://a.example/Tool.zip", "https://b.example/tool"]
+        assert again.search("brave-api", "tool.ZIP", 1, {}) == [
+            "https://a.example/Tool.zip",
+            "https://b.example/tool",
+            "https://c.example/cars",
+        ]
         assert len(seen) == 1 and "1 name(s) answered from searches in the last 30 days" in again.summary()
         if sys.platform != "win32":  # Windows has no such permission bits
             assert oct(os.stat(again.kept).st_mode & 0o777) == "0o600"

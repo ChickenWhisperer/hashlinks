@@ -38,7 +38,7 @@
   programs, with your own key (`HASHLINKS_BRAVE_KEY` or
   `HASHLINKS_BRAVE_KEY_FILE`). The key goes only to Brave and is never
   printed or shared. Each search counts against the key's monthly allowance, so
-  Brave is only asked once the free searches found nothing, every related
+  Brave is only asked once the free searches found nothing, every
   result is read, results are kept for 30 days so a name isn't searched
   twice, and the end of the run says how many searches the key has left.
   The key file can be the JSON Brave's dashboard gives; its expiry date is
@@ -52,9 +52,12 @@
   on the site's own page to try in a browser (`query_urls(site)` for
   plugins). Brave's never shows the key.
 - `brave-api` searches for the name without quotes, so pages that mention
-  the file only in pieces or in a link are found too; results that don't
-  mention it are still left unopened. Searches kept from before this change
-  are asked again once.
+  the file only in pieces or in a link are found too. Searches kept from
+  before this change are asked again once.
+- `searxng` and `brave-api` open every result again: the check that left
+  out results which didn't seem to mention the file was skipping real
+  download pages. Brave searches kept from earlier runs have their skipped
+  results read too, without searching again.
 - `archive-search` also finds items that mention all of the name's telling
   words, not only the exact name, since the Archive's search doesn't read
   the names of files inside items. Files are still only kept when their
@@ -71,9 +74,6 @@
   the items it found don't hold your file, or the Archive turned the search
   away (a block page, HTTP 403, 429 or 503), in which case it's left out
   for the rest of the run.
-- `searxng`: results that don't mention the file aren't opened, so pages
-  about something else don't see your address, and an engine that sends
-  only such results three searches in a row is left out.
 - `searxng`: an engine that's blocking this computer or wants fewer searches
   is left out at once, since SearXNG won't ask it again for a while anyway,
   and refusals are explained in plain words.
