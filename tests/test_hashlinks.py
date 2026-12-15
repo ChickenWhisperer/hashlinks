@@ -716,6 +716,34 @@ def test_cli_import_then_lookup(home, monkeypatch, tmp_path, capsys):
     run(go())
 
 
+def test_import_skips_what_it_shared_lately(home, monkeypatch, tmp_path, capsys):
+    rows = [
+        ["timestamp", "original", "digest", "mimetype"],
+        ["20210101000000", "http://example.com/a.pdf", base64.b32encode(b"a" * 20).decode(), "application/pdf"],
+    ]
+
+    async def go():
+        nodes = await make_net(3)
+        try:
+            boot = f"127.0.0.1:{nodes[0].port}"
+            loop = asyncio.get_running_loop()
+            cmd = ["import", "wayback", "example.com/", "--bootstrap", boot, "--allow-private"]
+            with JSONServer(lambda p: rows) as s:
+                monkeypatch.setenv("HASHLINKS_WAYBACK_CDX", s.url)
+                await loop.run_in_executor(None, hl.main, cmd)
+                assert "Announced links for 1 of 1 file(s)" in capsys.readouterr().out
+                assert all(time.time() - r[3] < 60 for r in hl.LocalDB().mine())
+                await loop.run_in_executor(None, hl.main, cmd)
+                out = capsys.readouterr().out
+                assert "Skipped 1 of them" in out and "Announced" not in out
+                await loop.run_in_executor(None, hl.main, cmd + ["--again"])
+                assert "Announced links for 1 of 1 file(s)" in capsys.readouterr().out
+        finally:
+            await stop_all(nodes)
+
+    run(go())
+
+
 def test_volunteer_check(web):
     base, root = web
     data = (root / "file.bin").read_bytes()

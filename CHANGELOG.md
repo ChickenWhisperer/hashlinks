@@ -7,6 +7,11 @@
   `found on PAGE`.
 - `lookup --json FILE` writes what was found as JSON lines, one per file,
   for other programs such as a file sorter.
+- `import` skips files this computer shared in the last 15 days (a running
+  node shares them again when they're due), so the daily seed gets to new
+  sources instead of spending hours re-announcing old ones. `--again`
+  announces everything. Files no node took are retried by the node soon,
+  instead of waiting 15 days.
 
 ## 0.5.0 (2026-12-15)
 

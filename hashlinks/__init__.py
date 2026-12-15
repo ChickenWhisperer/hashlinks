@@ -1019,6 +1019,18 @@ class LocalDB:
         )
         self.db.commit()
 
+    def announced_since(self, rows, since):
+        """Of these (hash, url) rows, the ones imported here and announced at or after `since`."""
+        fresh = set()
+        for h, u in rows:
+            got = self.db.execute(
+                "SELECT 1 FROM mine WHERE hash IN (?, ?) AND url = ? AND status = 'imported' AND checked_at >= ?",
+                (h, h.split(":", 1)[-1], u, since),
+            ).fetchone()
+            if got:
+                fresh.add((h, u))
+        return fresh
+
     def mine(self):
         return list(self.mine_by_hash())
 
@@ -3539,6 +3551,16 @@ async def cmd_import(args):
             )
         )
     print(f"Found {len(records)} file(s) with a published hash.")
+    if records and not args.dry_run and not getattr(args, "again", False):
+        # files this computer shared lately are already on the nodes, and a running node shares them
+        # again when they're due, so a seed that runs every day only spends its time on what's new
+        fresh = db.announced_since([(label, lk["url"]) for label, lk in records], time.time() - IMPORTED_REFRESH)
+        if fresh:
+            records = [(label, lk) for label, lk in records if (label, lk["url"]) not in fresh]
+            print(
+                f"Skipped {len(fresh)} of them, shared from this computer in the last "
+                f"{IMPORTED_REFRESH // 86400} days (--again shares them anyway)."
+            )
     if not records or args.dry_run:
         for label, link in records[:20]:
             print(f"  {label}  {link['url']}")
@@ -3551,10 +3573,11 @@ async def cmd_import(args):
     if len(grouped) > STORE_PACE:
         mins = -(-len(grouped) // STORE_PACE)
         print(f"Nodes take a few hundred files a minute from one computer, so this can take up to {mins} minutes.")
-    # for imported rows, checked_at holds when they were last announced (see republish_mine)
-    now = time.time()
-    db.add_mine_many([(label, lk["url"], lk.get("size"), now, "imported") for label, lk in records])
+    # for imported rows, checked_at holds when they were last announced (see republish_mine);
+    # 0 until a node takes them, so a running node tries the ones no node took again soon
+    db.add_mine_many([(label, lk["url"], lk.get("size"), 0, "imported") for label, lk in records])
     in_a_row = 0
+    taken = []
     for label, links in grouped.items():
         took = await node.announce(label, links)
         if not took:
@@ -3562,6 +3585,10 @@ async def cmd_import(args):
             took = await node.announce(label, links)
         done += 1
         if took:
+            taken += [(label, lk["url"]) for lk in links]
+            if len(taken) >= 500:
+                db.mark_announced(taken, time.time())
+                taken = []
             in_a_row = 0
         else:
             missed += 1
@@ -3570,6 +3597,7 @@ async def cmd_import(args):
                 break
         if done % 100 == 0:
             print(f"  announced {done} of {len(grouped)}")
+    db.mark_announced(taken, time.time())
     print(f"Announced links for {done - missed} of {len(grouped)} file(s).")
     if done < len(grouped):
         print(
@@ -3856,6 +3884,11 @@ def main(argv=None):
     p.add_argument("what", help="; ".join(f"{n}: {c.what}" for n, c in importers.items()))
     p.add_argument("--limit", type=int, default=1000)
     p.add_argument("--dry-run", action="store_true", help="show what would be announced")
+    p.add_argument(
+        "--again",
+        action="store_true",
+        help="announce every file, even ones this computer shared in the last 15 days",
+    )
     net(p)
     p = sub.add_parser(
         "torrent",
