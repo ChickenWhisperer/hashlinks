@@ -12,6 +12,8 @@
   sources instead of spending hours re-announcing old ones. `--again`
   announces everything. Files no node took are retried by the node soon,
   instead of waiting 15 days.
+- `import` keeps trying to join for up to 5 minutes when no node answers,
+  so a seed that starts while a node restarts no longer skips sources.
 
 ## 0.5.0 (2026-12-15)
 

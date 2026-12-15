@@ -2055,11 +2055,23 @@ async def join(node, addrs, tor=False):
     return False
 
 
-async def client_node(args, db):
+JOIN_TRIES = 10  # import, which runs with nobody watching, tries this many times
+JOIN_RETRY_WAIT = 30  # seconds between tries, so a node that's restarting has time to come back
+
+
+async def client_node(args, db, patient=False):
+    """A node that only asks, joined to the network. patient keeps trying for a few minutes,
+    for runs nobody watches, like the daily seed starting while a node restarts."""
     socks = parse_addr(args.tor) if args.tor else None
     node = Node(socks=socks, db=db, allow_private=args.allow_private)
     addrs = [parse_addr(b) for b in (args.bootstrap or [])] + db.peers()
-    if not await join(node, addrs, bool(args.tor)):
+    for attempt in range(JOIN_TRIES if patient and addrs else 1):
+        if attempt:
+            print(f"No node answered; trying again in {JOIN_RETRY_WAIT} seconds.", flush=True)
+            await asyncio.sleep(JOIN_RETRY_WAIT)
+        if await join(node, addrs, bool(args.tor)):
+            break
+    else:
         if not addrs:
             sys.exit("No nodes to join yet. Give one with --bootstrap HOST:PORT; it's remembered after that.")
         sys.exit("Couldn't reach any node to join the network.")
@@ -3565,7 +3577,7 @@ async def cmd_import(args):
         for label, link in records[:20]:
             print(f"  {label}  {link['url']}")
         return
-    node = await client_node(args, db)
+    node = await client_node(args, db, patient=True)
     grouped = {}
     for label, link in records:
         grouped.setdefault(label, []).append(link)

@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import datetime
 import importlib.util
@@ -3474,3 +3475,22 @@ def test_lookup_json_lines(tmp_path):
         {"url": "https://a.example/a.bin", "checked": 5.0, "via": "brave-api", "page": "https://a.example/"}
     ]
     hl.JsonLines(None).write("x", hashes, 1, [], "hash")  # no --json: nothing is written
+
+
+def test_import_waits_for_a_node_that_is_restarting(home, monkeypatch, capsys):
+    tries = []
+
+    async def flaky_join(node, addrs, tor=False):
+        tries.append(1)
+        return len(tries) >= 3
+
+    monkeypatch.setattr(hl, "join", flaky_join)
+    monkeypatch.setattr(hl, "JOIN_RETRY_WAIT", 0)
+    args = argparse.Namespace(tor=None, allow_private=True, bootstrap=["127.0.0.1:9"])
+    run(hl.client_node(args, hl.LocalDB(), patient=True))
+    assert len(tries) == 3
+    assert "trying again" in capsys.readouterr().out
+    tries.clear()
+    with pytest.raises(SystemExit):
+        run(hl.client_node(args, hl.LocalDB()))  # a person running lookup isn't kept waiting
+    assert len(tries) == 1
