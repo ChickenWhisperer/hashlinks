@@ -2463,7 +2463,8 @@ async def find_by_name(node, db, plugins, files, args, clock=None, ask=input, in
             # sites that cost something go last, so they're only asked when the free ones found nothing
             free = [ps for ps in sites if ps not in tried and not getattr(ps[0], "last_resort", False)]
             left = free or [ps for ps in sites if ps not in tried]
-            p, site = min(left, key=lambda ps: clock.wait(ps[1]))
+            # the site free soonest; of sites free now, the one asked longest ago
+            p, site = min(left, key=lambda ps: (clock.wait(ps[1]), clock.next.get(ps[1], 0.0)))
             tried.add((p, site))
             await asyncio.sleep(clock.wait(site))
             clock.used(site, call_plugin(p, "gap", site))

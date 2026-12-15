@@ -2820,7 +2820,8 @@ def test_brave_api_uses_the_key_and_never_shows_it(home, monkeypatch, capsys):
         again = names.BraveAPI()
         assert again.search("brave-api", "tool.ZIP", 1, {}) == ["https://a.example/Tool.zip", "https://b.example/tool"]
         assert len(seen) == 1 and "1 name(s) answered from searches in the last 30 days" in again.summary()
-        assert oct(os.stat(again.kept).st_mode & 0o777) == "0o600"
+        if sys.platform != "win32":  # Windows has no such permission bits
+            assert oct(os.stat(again.kept).st_mode & 0o777) == "0o600"
         assert key not in open(again.kept).read()
         assert names.BraveAPI.last_resort and names.BraveAPI.pages == 20
         monkeypatch.setenv("HASHLINKS_BRAVE_KEY", "wrong-key")
