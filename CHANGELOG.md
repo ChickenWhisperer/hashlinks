@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The seed timer runs every day instead of every two weeks, so new releases
+  and packages reach the network within a day. Reinstall it on a node with
+  `cp ~/hashlinks/contrib/hashlinks-seed.timer ~/.config/systemd/user/ &&
+  systemctl --user daemon-reload && systemctl --user restart hashlinks-seed.timer`.
+
 ## 0.5.1 (2026-12-15)
 
 - Links found by name keep the web page they were found on (`page`), and

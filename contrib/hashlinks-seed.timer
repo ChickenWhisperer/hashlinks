@@ -1,14 +1,15 @@
-# Re-imports the checksum lists every two weeks, well inside the 30 days
-# records last, and picks up new releases.
+# Imports the checksum lists every day. Files shared in the last 15 days are
+# skipped, so a daily run only spends its time on new releases and packages,
+# and every file is still shared again well inside the 30 days records last.
 # Install:  cp hashlinks-seed.service hashlinks-seed.timer ~/.config/systemd/user/
 #           systemctl --user daemon-reload
 #           systemctl --user enable --now hashlinks-seed.timer
 [Unit]
-Description=hashlinks: import published checksum lists every two weeks
+Description=hashlinks: import published checksum lists every day
 
 [Timer]
-OnBootSec=10min
-OnUnitActiveSec=14d
+OnCalendar=daily
+RandomizedDelaySec=2h
 Persistent=true
 
 [Install]

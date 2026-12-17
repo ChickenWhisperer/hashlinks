@@ -67,10 +67,10 @@ joins through it. A small rented server keeps your home address out of it.
    The seed timer imports the sources in `contrib/seeds.txt` (checksum
    lists, Debian, Ubuntu and other apt indexes, Windows, macOS, Android
    and Arduino app catalogues and popular PyPI packages, well over 500,000
-   files) ten minutes after boot and every two weeks after that; the node
-   announces them again only if a run hasn't for 15 days. Each node takes
-   1,000 links a minute from one computer, so a full run takes a few
-   hours. Records are kept on disk (about 400 bytes each), not in memory,
+   files) once a day. A run skips files this node shared in the last 15
+   days, so after the first full run, which takes a few hours (each node
+   takes 1,000 links a minute from one computer), a day's run only adds
+   new releases and packages. Records are kept on disk (about 400 bytes each), not in memory,
    so a node with 1 GB of memory can hold millions. The service
    expects the repository copy at `~/hashlinks`, which step 5 put there.
 
