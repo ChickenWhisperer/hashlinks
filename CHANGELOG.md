@@ -6,6 +6,11 @@
   and packages reach the network within a day. Reinstall it on a node with
   `cp ~/hashlinks/contrib/hashlinks-seed.timer ~/.config/systemd/user/ &&
   systemctl --user daemon-reload && systemctl --user restart hashlinks-seed.timer`.
+- A node's seed run now fetches the newest `contrib/seeds.txt` first (a
+  `git pull` of `~/hashlinks`), so sources added to the list reach it
+  without anyone logging in. Reinstall the service on a node with
+  `git -C ~/hashlinks pull && cp ~/hashlinks/contrib/hashlinks-seed.service
+  ~/.config/systemd/user/ && systemctl --user daemon-reload`.
 
 ## 0.5.1 (2026-12-15)
 

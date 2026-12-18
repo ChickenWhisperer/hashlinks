@@ -72,7 +72,10 @@ joins through it. A small rented server keeps your home address out of it.
    takes 1,000 links a minute from one computer), a day's run only adds
    new releases and packages. Records are kept on disk (about 400 bytes each), not in memory,
    so a node with 1 GB of memory can hold millions. The service
-   expects the repository copy at `~/hashlinks`, which step 5 put there.
+   expects the repository copy at `~/hashlinks`, which step 5 put there. Each
+   run updates that copy first (`git pull`), so the node follows the seed
+   list as it grows; take the `ExecStartPre` line out of
+   `hashlinks-seed.service` if you'd rather update it yourself.
 
 9. **Share it.** Add `ADDRESS:4747` to `hashlinks/nodes.txt` in a pull
    request. New copies of hashlinks read that list when they know no

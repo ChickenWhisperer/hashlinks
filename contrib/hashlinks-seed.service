@@ -1,5 +1,9 @@
-# Imports the checksum lists in seeds.txt. Run by hashlinks-seed.timer.
+# Imports the sources in seeds.txt. Run by hashlinks-seed.timer.
 # Expects the repository at ~/hashlinks and hashlinks installed with pipx.
+# Each run first fetches the newest seeds.txt and seed.sh from where the
+# repository was cloned, so a new source reaches the node by itself. If
+# that fails (no network, local changes), the run uses the copy it has.
+# Remove the ExecStartPre line to keep the copy you have.
 [Unit]
 Description=hashlinks: import published checksum lists
 After=network-online.target
@@ -8,4 +12,5 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 Environment=HASHLINKS=%h/.local/bin/hashlinks
+ExecStartPre=-/usr/bin/git -C %h/hashlinks pull --ff-only --quiet
 ExecStart=%h/hashlinks/contrib/seed.sh
