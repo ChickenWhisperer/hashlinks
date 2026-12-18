@@ -2102,7 +2102,8 @@ def test_lookup_finds_torrent_copies(tmp_path):
             assert [tt.magnet_infohash(lk["url"]) for lk in found] == [ih]
             assert "so=0" in found[0]["url"] and found[0]["note"] == "its pieces match your file"
             # a changed copy isn't matched
-            path.write_bytes(mine[:-1] + b"x")
+            # flip a bit of the last byte, so the copy differs whatever that byte was
+            path.write_bytes(mine[:-1] + bytes([mine[-1] ^ 1]))
             found, _ = await hl.torrent_copies(
                 nodes[3], str(path), len(mine), hashes, fetch=lambda u: tt.parse_torrent(data)
             )
