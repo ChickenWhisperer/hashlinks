@@ -18,19 +18,19 @@
 </style>
 <text x="380.0" y="24" text-anchor="middle" style="font-size:16px">Links one node holds, and how much of one example Downloads folder has known links</text>
 <line class="grid" x1="80" x2="680" y1="70.0" y2="70.0"/>
-<text class="links" x="72" y="74.0" text-anchor="end">500,000</text>
+<text class="links" x="72" y="74.0" text-anchor="end">1,000,000</text>
 <text class="share" x="688" y="74.0">100%</text>
 <line class="grid" x1="80" x2="680" y1="122.0" y2="122.0"/>
-<text class="links" x="72" y="126.0" text-anchor="end">400,000</text>
+<text class="links" x="72" y="126.0" text-anchor="end">800,000</text>
 <text class="share" x="688" y="126.0">80%</text>
 <line class="grid" x1="80" x2="680" y1="174.0" y2="174.0"/>
-<text class="links" x="72" y="178.0" text-anchor="end">300,000</text>
+<text class="links" x="72" y="178.0" text-anchor="end">600,000</text>
 <text class="share" x="688" y="178.0">60%</text>
 <line class="grid" x1="80" x2="680" y1="226.0" y2="226.0"/>
-<text class="links" x="72" y="230.0" text-anchor="end">200,000</text>
+<text class="links" x="72" y="230.0" text-anchor="end">400,000</text>
 <text class="share" x="688" y="230.0">40%</text>
 <line class="grid" x1="80" x2="680" y1="278.0" y2="278.0"/>
-<text class="links" x="72" y="282.0" text-anchor="end">100,000</text>
+<text class="links" x="72" y="282.0" text-anchor="end">200,000</text>
 <text class="share" x="688" y="282.0">20%</text>
 <line class="grid" x1="80" x2="680" y1="330.0" y2="330.0"/>
 <text class="links" x="72" y="334.0" text-anchor="end">0</text>
@@ -38,89 +38,101 @@
 <path class="axis" d="M80,70 V330 H680 V70"/>
 <text class="links" transform="translate(18,200.0) rotate(-90)" text-anchor="middle">links</text>
 <text class="share" transform="translate(746,200.0) rotate(90)" text-anchor="middle">% of files with known links</text>
-<line class="axis" x1="94.5" x2="94.5" y1="330" y2="336"/>
-<text x="94.5" y="352" text-anchor="middle">12:00</text>
-<text x="94.5" y="370" text-anchor="middle">Dec 14</text>
-<line class="axis" x1="192.1" x2="192.1" y1="330" y2="336"/>
-<text x="192.1" y="352" text-anchor="middle">00:00</text>
-<text x="192.1" y="370" text-anchor="middle">Dec 15</text>
-<line class="axis" x1="289.7" x2="289.7" y1="330" y2="336"/>
-<text x="289.7" y="352" text-anchor="middle">12:00</text>
-<line class="axis" x1="387.2" x2="387.2" y1="330" y2="336"/>
-<text x="387.2" y="352" text-anchor="middle">00:00</text>
-<text x="387.2" y="370" text-anchor="middle">Dec 16</text>
-<line class="axis" x1="484.8" x2="484.8" y1="330" y2="336"/>
-<text x="484.8" y="352" text-anchor="middle">12:00</text>
-<line class="axis" x1="582.4" x2="582.4" y1="330" y2="336"/>
-<text x="582.4" y="352" text-anchor="middle">00:00</text>
-<text x="582.4" y="370" text-anchor="middle">Dec 17</text>
-<line class="axis" x1="680.0" x2="680.0" y1="330" y2="336"/>
-<text x="680.0" y="352" text-anchor="middle">12:00</text>
+<line class="axis" x1="170.1" x2="170.1" y1="330" y2="336"/>
+<text x="170.1" y="352" text-anchor="middle">00:00</text>
+<text x="170.1" y="370" text-anchor="middle">Dec 15</text>
+<line class="axis" x1="327.0" x2="327.0" y1="330" y2="336"/>
+<text x="327.0" y="352" text-anchor="middle">00:00</text>
+<text x="327.0" y="370" text-anchor="middle">Dec 16</text>
+<line class="axis" x1="483.9" x2="483.9" y1="330" y2="336"/>
+<text x="483.9" y="352" text-anchor="middle">00:00</text>
+<text x="483.9" y="370" text-anchor="middle">Dec 17</text>
+<line class="axis" x1="640.8" x2="640.8" y1="330" y2="336"/>
+<text x="640.8" y="352" text-anchor="middle">00:00</text>
+<text x="640.8" y="370" text-anchor="middle">Dec 18</text>
 <text x="680" y="392" text-anchor="end">time (UTC)</text>
-<path class="share max" d="M80,83.5 H207.3 V83.5 H224.2 V83.3 H237.9 V83.3 H246.6 V83.3 H680"/>
+<path class="share max" d="M80,83.5 H182.3 V83.5 H195.9 V83.3 H206.9 V83.3 H213.9 V83.3 H680"/>
 <text class="share" x="674" y="75.3" text-anchor="end">theoretical maximum (94.9%)</text>
-<path class="links line" d="M80.0,329.8 L90.0,327.7 L94.6,320.4 L192.8,298.5 L249.3,185.1 L289.7,183.3 L297.8,181.5 L305.9,181.5 L314.1,181.5 L322.2,181.5 L330.3,181.5 L338.5,181.5 L346.6,178.3 L354.7,169.4 L362.9,160.4 L371.0,151.6 L379.1,142.7 L387.3,136.7 L395.4,132.6 L403.5,128.5 L411.6,123.9 L419.8,115.8 L427.9,111.8 L436.0,107.7 L444.2,106.4 L452.3,106.4 L460.4,106.4 L468.6,106.4 L476.7,106.4 L484.8,106.4 L493.0,106.4 L501.1,106.4 L509.2,106.4 L517.4,106.4 L525.5,106.4 L533.6,106.4 L541.8,106.4 L549.9,106.4 L558.0,106.4 L566.2,106.4 L574.3,106.4 L582.4,106.4 L590.5,106.4 L598.7,106.4 L606.8,106.4 L614.9,106.4 L623.1,106.4 L631.2,106.4 L639.3,106.4 L647.5,106.4 L655.6,106.4 L663.7,106.4 L671.9,106.4 L680.0,106.4"/>
-<circle class="links" cx="80.0" cy="329.8" r="4"/>
-<circle class="links" cx="90.0" cy="327.7" r="4"/>
-<circle class="links" cx="94.6" cy="320.4" r="4"/>
-<circle class="links" cx="192.8" cy="298.5" r="4"/>
-<circle class="links" cx="249.3" cy="185.1" r="4"/>
-<circle class="links" cx="289.7" cy="183.3" r="4"/>
-<circle class="links" cx="297.8" cy="181.5" r="4"/>
-<circle class="links" cx="305.9" cy="181.5" r="4"/>
-<circle class="links" cx="314.1" cy="181.5" r="4"/>
-<circle class="links" cx="322.2" cy="181.5" r="4"/>
-<circle class="links" cx="330.3" cy="181.5" r="4"/>
-<circle class="links" cx="338.5" cy="181.5" r="4"/>
-<circle class="links" cx="346.6" cy="178.3" r="4"/>
-<circle class="links" cx="354.7" cy="169.4" r="4"/>
-<circle class="links" cx="362.9" cy="160.4" r="4"/>
-<circle class="links" cx="371.0" cy="151.6" r="4"/>
-<circle class="links" cx="379.1" cy="142.7" r="4"/>
-<circle class="links" cx="387.3" cy="136.7" r="4"/>
-<circle class="links" cx="395.4" cy="132.6" r="4"/>
-<circle class="links" cx="403.5" cy="128.5" r="4"/>
-<circle class="links" cx="411.6" cy="123.9" r="4"/>
-<circle class="links" cx="419.8" cy="115.8" r="4"/>
-<circle class="links" cx="427.9" cy="111.8" r="4"/>
-<circle class="links" cx="436.0" cy="107.7" r="4"/>
-<circle class="links" cx="444.2" cy="106.4" r="4"/>
-<circle class="links" cx="452.3" cy="106.4" r="4"/>
-<circle class="links" cx="460.4" cy="106.4" r="4"/>
-<circle class="links" cx="468.6" cy="106.4" r="4"/>
-<circle class="links" cx="476.7" cy="106.4" r="4"/>
-<circle class="links" cx="484.8" cy="106.4" r="4"/>
-<circle class="links" cx="493.0" cy="106.4" r="4"/>
-<circle class="links" cx="501.1" cy="106.4" r="4"/>
-<circle class="links" cx="509.2" cy="106.4" r="4"/>
-<circle class="links" cx="517.4" cy="106.4" r="4"/>
-<circle class="links" cx="525.5" cy="106.4" r="4"/>
-<circle class="links" cx="533.6" cy="106.4" r="4"/>
-<circle class="links" cx="541.8" cy="106.4" r="4"/>
-<circle class="links" cx="549.9" cy="106.4" r="4"/>
-<circle class="links" cx="558.0" cy="106.4" r="4"/>
-<circle class="links" cx="566.2" cy="106.4" r="4"/>
-<circle class="links" cx="574.3" cy="106.4" r="4"/>
-<circle class="links" cx="582.4" cy="106.4" r="4"/>
-<circle class="links" cx="590.5" cy="106.4" r="4"/>
-<circle class="links" cx="598.7" cy="106.4" r="4"/>
-<circle class="links" cx="606.8" cy="106.4" r="4"/>
-<circle class="links" cx="614.9" cy="106.4" r="4"/>
-<circle class="links" cx="623.1" cy="106.4" r="4"/>
-<circle class="links" cx="631.2" cy="106.4" r="4"/>
-<circle class="links" cx="639.3" cy="106.4" r="4"/>
-<circle class="links" cx="647.5" cy="106.4" r="4"/>
-<circle class="links" cx="655.6" cy="106.4" r="4"/>
-<circle class="links" cx="663.7" cy="106.4" r="4"/>
-<circle class="links" cx="671.9" cy="106.4" r="4"/>
-<circle class="links" cx="680.0" cy="106.4" r="4"/>
-<path class="share line" d="M88.8,330.0 L201.3,326.6 L207.3,259.0 L224.2,260.1 L237.9,260.1 L246.6,226.8 H680"/>
-<circle class="share" cx="88.8" cy="330.0" r="4"/>
-<circle class="share" cx="201.3" cy="326.6" r="4"/>
-<circle class="share" cx="207.3" cy="259.0" r="4"/>
-<circle class="share" cx="224.2" cy="260.1" r="4"/>
-<circle class="share" cx="237.9" cy="260.1" r="4"/>
-<circle class="share" cx="246.6" cy="226.8" r="4"/>
+<path class="links line" d="M80.0,329.9 L88.1,328.8 L91.8,325.2 L170.6,314.3 L216.1,257.6 L248.6,256.7 L255.1,255.8 L261.6,255.8 L268.2,255.8 L274.7,255.8 L281.2,255.8 L287.8,255.8 L294.3,254.2 L300.8,249.7 L307.4,245.2 L313.9,240.8 L320.5,236.4 L327.0,233.4 L333.5,231.3 L340.1,229.3 L346.6,227.0 L353.1,222.9 L359.7,220.9 L366.2,218.8 L372.8,218.2 L379.3,218.2 L385.8,218.2 L392.4,218.2 L398.9,218.2 L405.4,218.2 L412.0,218.2 L418.5,218.2 L425.1,218.2 L431.6,218.2 L438.1,218.2 L444.7,218.2 L451.2,218.2 L457.7,218.2 L464.3,218.2 L470.8,218.2 L477.3,218.2 L483.9,218.2 L490.4,218.2 L497.0,218.2 L503.5,218.2 L510.0,218.2 L516.6,218.2 L523.1,218.2 L529.6,218.2 L536.2,218.2 L542.7,218.2 L549.3,218.2 L555.8,218.2 L562.3,218.2 L568.9,218.2 L575.4,214.2 L581.9,210.2 L588.5,205.3 L595.0,204.6 L601.6,204.6 L608.1,204.6 L614.6,204.6 L621.2,204.6 L627.7,204.6 L634.2,204.6 L640.8,204.6 L647.3,204.4 L653.9,204.2 L660.4,204.1 L666.9,204.1 L673.5,204.1 L680.0,204.1"/>
+<circle class="links" cx="80.0" cy="329.9" r="4"/>
+<circle class="links" cx="88.1" cy="328.8" r="4"/>
+<circle class="links" cx="91.8" cy="325.2" r="4"/>
+<circle class="links" cx="170.6" cy="314.3" r="4"/>
+<circle class="links" cx="216.1" cy="257.6" r="4"/>
+<circle class="links" cx="248.6" cy="256.7" r="4"/>
+<circle class="links" cx="255.1" cy="255.8" r="4"/>
+<circle class="links" cx="261.6" cy="255.8" r="4"/>
+<circle class="links" cx="268.2" cy="255.8" r="4"/>
+<circle class="links" cx="274.7" cy="255.8" r="4"/>
+<circle class="links" cx="281.2" cy="255.8" r="4"/>
+<circle class="links" cx="287.8" cy="255.8" r="4"/>
+<circle class="links" cx="294.3" cy="254.2" r="4"/>
+<circle class="links" cx="300.8" cy="249.7" r="4"/>
+<circle class="links" cx="307.4" cy="245.2" r="4"/>
+<circle class="links" cx="313.9" cy="240.8" r="4"/>
+<circle class="links" cx="320.5" cy="236.4" r="4"/>
+<circle class="links" cx="327.0" cy="233.4" r="4"/>
+<circle class="links" cx="333.5" cy="231.3" r="4"/>
+<circle class="links" cx="340.1" cy="229.3" r="4"/>
+<circle class="links" cx="346.6" cy="227.0" r="4"/>
+<circle class="links" cx="353.1" cy="222.9" r="4"/>
+<circle class="links" cx="359.7" cy="220.9" r="4"/>
+<circle class="links" cx="366.2" cy="218.8" r="4"/>
+<circle class="links" cx="372.8" cy="218.2" r="4"/>
+<circle class="links" cx="379.3" cy="218.2" r="4"/>
+<circle class="links" cx="385.8" cy="218.2" r="4"/>
+<circle class="links" cx="392.4" cy="218.2" r="4"/>
+<circle class="links" cx="398.9" cy="218.2" r="4"/>
+<circle class="links" cx="405.4" cy="218.2" r="4"/>
+<circle class="links" cx="412.0" cy="218.2" r="4"/>
+<circle class="links" cx="418.5" cy="218.2" r="4"/>
+<circle class="links" cx="425.1" cy="218.2" r="4"/>
+<circle class="links" cx="431.6" cy="218.2" r="4"/>
+<circle class="links" cx="438.1" cy="218.2" r="4"/>
+<circle class="links" cx="444.7" cy="218.2" r="4"/>
+<circle class="links" cx="451.2" cy="218.2" r="4"/>
+<circle class="links" cx="457.7" cy="218.2" r="4"/>
+<circle class="links" cx="464.3" cy="218.2" r="4"/>
+<circle class="links" cx="470.8" cy="218.2" r="4"/>
+<circle class="links" cx="477.3" cy="218.2" r="4"/>
+<circle class="links" cx="483.9" cy="218.2" r="4"/>
+<circle class="links" cx="490.4" cy="218.2" r="4"/>
+<circle class="links" cx="497.0" cy="218.2" r="4"/>
+<circle class="links" cx="503.5" cy="218.2" r="4"/>
+<circle class="links" cx="510.0" cy="218.2" r="4"/>
+<circle class="links" cx="516.6" cy="218.2" r="4"/>
+<circle class="links" cx="523.1" cy="218.2" r="4"/>
+<circle class="links" cx="529.6" cy="218.2" r="4"/>
+<circle class="links" cx="536.2" cy="218.2" r="4"/>
+<circle class="links" cx="542.7" cy="218.2" r="4"/>
+<circle class="links" cx="549.3" cy="218.2" r="4"/>
+<circle class="links" cx="555.8" cy="218.2" r="4"/>
+<circle class="links" cx="562.3" cy="218.2" r="4"/>
+<circle class="links" cx="568.9" cy="218.2" r="4"/>
+<circle class="links" cx="575.4" cy="214.2" r="4"/>
+<circle class="links" cx="581.9" cy="210.2" r="4"/>
+<circle class="links" cx="588.5" cy="205.3" r="4"/>
+<circle class="links" cx="595.0" cy="204.6" r="4"/>
+<circle class="links" cx="601.6" cy="204.6" r="4"/>
+<circle class="links" cx="608.1" cy="204.6" r="4"/>
+<circle class="links" cx="614.6" cy="204.6" r="4"/>
+<circle class="links" cx="621.2" cy="204.6" r="4"/>
+<circle class="links" cx="627.7" cy="204.6" r="4"/>
+<circle class="links" cx="634.2" cy="204.6" r="4"/>
+<circle class="links" cx="640.8" cy="204.6" r="4"/>
+<circle class="links" cx="647.3" cy="204.4" r="4"/>
+<circle class="links" cx="653.9" cy="204.2" r="4"/>
+<circle class="links" cx="660.4" cy="204.1" r="4"/>
+<circle class="links" cx="666.9" cy="204.1" r="4"/>
+<circle class="links" cx="673.5" cy="204.1" r="4"/>
+<circle class="links" cx="680.0" cy="204.1" r="4"/>
+<path class="share line" d="M87.1,330.0 L177.5,326.6 L182.3,259.0 L195.9,260.1 L206.9,260.1 L213.9,226.8 H680"/>
+<circle class="share" cx="87.1" cy="330.0" r="4"/>
+<circle class="share" cx="177.5" cy="326.6" r="4"/>
+<circle class="share" cx="182.3" cy="259.0" r="4"/>
+<circle class="share" cx="195.9" cy="260.1" r="4"/>
+<circle class="share" cx="206.9" cy="260.1" r="4"/>
+<circle class="share" cx="213.9" cy="226.8" r="4"/>
 <line class="links line" x1="80" x2="104" y1="46" y2="46"/>
 <text class="links" x="110" y="50">links one node holds</text>
 <line class="share line" x1="400" x2="424" y1="46" y2="46"/>
