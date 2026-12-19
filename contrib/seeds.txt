@@ -45,6 +45,8 @@ packages https://archive.ubuntu.com/ubuntu/dists/noble-security/main/binary-amd6
 packages https://archive.ubuntu.com/ubuntu/dists/noble-security/universe/binary-amd64/Packages.xz
 packages https://archive.ubuntu.com/ubuntu/dists/jammy/main/binary-amd64/Packages.xz
 packages https://archive.ubuntu.com/ubuntu/dists/jammy/universe/binary-amd64/Packages.xz
+packages https://archive.ubuntu.com/ubuntu/dists/jammy-updates/main/binary-amd64/Packages.xz
+packages https://archive.ubuntu.com/ubuntu/dists/jammy-updates/universe/binary-amd64/Packages.xz
 packages https://deb.debian.org/debian/dists/trixie/non-free-firmware/binary-amd64/Packages.xz
 packages https://deb.debian.org/debian/dists/bookworm/main/binary-amd64/Packages.xz
 packages https://deb.debian.org/debian/dists/trixie/main/binary-arm64/Packages.xz
@@ -53,6 +55,7 @@ packages https://archive.raspberrypi.com/debian/dists/trixie/main/binary-arm64/P
 # Apps from outside repositories that people add to apt
 packages https://dl.google.com/linux/chrome/deb/dists/stable/main/binary-amd64/Packages
 packages https://packages.microsoft.com/repos/code/dists/stable/main/binary-amd64/Packages
+packages https://packages.microsoft.com/repos/edge/dists/stable/main/binary-amd64/Packages
 packages https://download.docker.com/linux/ubuntu/dists/noble/stable/binary-amd64/Packages
 
 # App catalogues: Windows (winget, Scoop), macOS (Homebrew), Android
