@@ -22,6 +22,9 @@ https://nodejs.org/dist/v26.15.0/SHASUMS256.txt
 https://nodejs.org/dist/v24.24.0/SHASUMS256.txt
 https://cdimage.kali.org/current/SHA256SUMS
 https://enterprise.proxmox.com/iso/SHA256SUMS
+https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Workstation/x86_64/iso/Fedora-Workstation-45-1.4-x86_64-CHECKSUM
+https://download.rockylinux.org/pub/rocky/10/isos/x86_64/CHECKSUM
+https://repo.almalinux.org/almalinux/10/isos/x86_64/CHECKSUM
 https://downloads.openwrt.org/releases/24.10.2/targets/ramips/mt7621/sha256sums
 https://downloads.openwrt.org/releases/24.10.2/targets/mediatek/filogic/sha256sums
 https://downloads.openwrt.org/releases/24.10.2/targets/ath79/generic/sha256sums
