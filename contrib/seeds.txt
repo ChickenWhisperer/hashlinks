@@ -16,6 +16,13 @@ https://cdimage.ubuntu.com/kubuntu/releases/26.04/release/SHA256SUMS
 https://cdimage.ubuntu.com/xubuntu/releases/26.04/release/SHA256SUMS
 https://cdimage.ubuntu.com/lubuntu/releases/26.04/release/SHA256SUMS
 https://cdimage.ubuntu.com/ubuntustudio/releases/26.04/release/SHA256SUMS
+https://cdimage.ubuntu.com/ubuntu-budgie/releases/26.04/release/SHA256SUMS
+https://cdimage.ubuntu.com/kubuntu/releases/24.04/release/SHA256SUMS
+https://cdimage.ubuntu.com/xubuntu/releases/24.04/release/SHA256SUMS
+https://cdimage.ubuntu.com/lubuntu/releases/24.04/release/SHA256SUMS
+https://cdimage.ubuntu.com/ubuntu-mate/releases/24.04/release/SHA256SUMS
+https://cdimage.ubuntu.com/releases/26.04/release/SHA256SUMS
+https://cdimage.ubuntu.com/releases/24.04/release/SHA256SUMS
 https://geo.mirror.pkgbuild.com/iso/latest/sha256sums.txt
 https://downloads.openwrt.org/releases/24.10.2/targets/x86/64/sha256sums
 https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc
@@ -58,6 +65,8 @@ packages https://archive.ubuntu.com/ubuntu/dists/jammy-updates/universe/binary-a
 packages https://deb.debian.org/debian/dists/trixie/non-free-firmware/binary-amd64/Packages.xz
 packages https://deb.debian.org/debian/dists/bookworm/main/binary-amd64/Packages.xz
 packages https://deb.debian.org/debian/dists/trixie/main/binary-arm64/Packages.xz
+packages https://ports.ubuntu.com/ubuntu-ports/dists/noble/main/binary-arm64/Packages.xz
+packages https://ports.ubuntu.com/ubuntu-ports/dists/resolute/main/binary-arm64/Packages.xz
 packages https://archive.raspberrypi.com/debian/dists/trixie/main/binary-arm64/Packages.xz
 
 # Apps from outside repositories that people add to apt
