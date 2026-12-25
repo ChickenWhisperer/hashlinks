@@ -74,9 +74,11 @@ packages https://dl.google.com/linux/chrome/deb/dists/stable/main/binary-amd64/P
 packages https://packages.microsoft.com/repos/code/dists/stable/main/binary-amd64/Packages
 packages https://packages.microsoft.com/repos/edge/dists/stable/main/binary-amd64/Packages
 packages https://download.docker.com/linux/ubuntu/dists/noble/stable/binary-amd64/Packages
+packages https://download.docker.com/linux/ubuntu/dists/resolute/stable/binary-amd64/Packages
 packages https://download.docker.com/linux/debian/dists/trixie/stable/binary-amd64/Packages
 packages https://download.docker.com/linux/debian/dists/bookworm/stable/binary-amd64/Packages
 packages https://packages.microsoft.com/ubuntu/24.04/prod/dists/noble/main/binary-amd64/Packages
+packages https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/main/binary-amd64/Packages
 packages https://apt.releases.hashicorp.com/dists/noble/main/binary-amd64/Packages
 
 # App catalogues: Windows (winget, Scoop), macOS (Homebrew), Android
@@ -93,6 +95,9 @@ homebrew-cask all
 fdroid https://f-droid.org/repo
 fdroid https://apt.izzysoft.de/fdroid/repo
 arduino https://downloads.arduino.cc/packages/package_index.json
+arduino https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+arduino https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
+arduino https://raw.githubusercontent.com/adafruit/arduino-board-index/gh-pages/package_adafruit_index.json
 
 # Apps, tools and firmware from GitHub releases (100 newest releases each;
 # one GitHub request per line, and GitHub allows 60 an hour without a token)
