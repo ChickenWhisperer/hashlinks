@@ -77,6 +77,7 @@ packages https://download.docker.com/linux/ubuntu/dists/noble/stable/binary-amd6
 packages https://download.docker.com/linux/debian/dists/trixie/stable/binary-amd64/Packages
 packages https://download.docker.com/linux/debian/dists/bookworm/stable/binary-amd64/Packages
 packages https://packages.microsoft.com/ubuntu/24.04/prod/dists/noble/main/binary-amd64/Packages
+packages https://apt.releases.hashicorp.com/dists/noble/main/binary-amd64/Packages
 
 # App catalogues: Windows (winget, Scoop), macOS (Homebrew), Android
 # (F-Droid, IzzyOnDroid) and Arduino boards. Each line is one download of
@@ -84,6 +85,10 @@ packages https://packages.microsoft.com/ubuntu/24.04/prod/dists/noble/main/binar
 winget all
 scoop ScoopInstaller/Main
 scoop ScoopInstaller/Extras
+scoop ScoopInstaller/Versions
+scoop ScoopInstaller/PHP
+scoop ScoopInstaller/Java
+scoop matthewjberger/scoop-nerd-fonts
 homebrew-cask all
 fdroid https://f-droid.org/repo
 fdroid https://apt.izzysoft.de/fdroid/repo
