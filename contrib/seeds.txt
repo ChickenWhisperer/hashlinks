@@ -75,10 +75,14 @@ packages https://packages.microsoft.com/repos/code/dists/stable/main/binary-amd6
 packages https://packages.microsoft.com/repos/edge/dists/stable/main/binary-amd64/Packages
 packages https://download.docker.com/linux/ubuntu/dists/noble/stable/binary-amd64/Packages
 packages https://download.docker.com/linux/ubuntu/dists/resolute/stable/binary-amd64/Packages
+packages https://download.docker.com/linux/ubuntu/dists/jammy/stable/binary-amd64/Packages
 packages https://download.docker.com/linux/debian/dists/trixie/stable/binary-amd64/Packages
 packages https://download.docker.com/linux/debian/dists/bookworm/stable/binary-amd64/Packages
 packages https://packages.microsoft.com/ubuntu/24.04/prod/dists/noble/main/binary-amd64/Packages
 packages https://packages.microsoft.com/ubuntu/26.04/prod/dists/resolute/main/binary-amd64/Packages
+packages https://packages.microsoft.com/ubuntu/22.04/prod/dists/jammy/main/binary-amd64/Packages
+packages https://packages.microsoft.com/debian/13/prod/dists/trixie/main/binary-amd64/Packages
+packages https://packages.microsoft.com/debian/12/prod/dists/bookworm/main/binary-amd64/Packages
 packages https://apt.releases.hashicorp.com/dists/noble/main/binary-amd64/Packages
 
 # App catalogues: Windows (winget, Scoop), macOS (Homebrew), Android
@@ -90,6 +94,7 @@ scoop ScoopInstaller/Extras
 scoop ScoopInstaller/Versions
 scoop ScoopInstaller/PHP
 scoop ScoopInstaller/Java
+scoop ScoopInstaller/Nonportable
 scoop matthewjberger/scoop-nerd-fonts
 homebrew-cask all
 fdroid https://f-droid.org/repo
